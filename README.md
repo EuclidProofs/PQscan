@@ -23,9 +23,18 @@ $ echo $?
 ## Install
 
 ```
+curl -fsSL https://raw.githubusercontent.com/EuclidProofs/PQscan/main/install.sh | sh
+```
+
+That downloads the prebuilt binary for your platform from the latest
+[release](https://github.com/EuclidProofs/PQscan/releases), checks it against
+its published checksum, and puts it in `~/.local/bin`. Linux and macOS, on
+x86_64 and arm64. Windows users can take the `.zip` from the releases page.
+
+With Rust installed you can build it yourself instead:
+
+```
 cargo install --git https://github.com/EuclidProofs/PQscan
-# or, from a checkout
-cargo install --path .
 ```
 
 One static binary, no runtime dependencies. Scanning 42 mainnet programs

@@ -262,8 +262,8 @@ fn an_exposed_program_can_also_depend_on_another() {
 fn limbs(be_hex: &str, bits: u32) -> Vec<u64> {
     let be = pqscan::known::hex32(be_hex);
     let mut n = [0u64; 4];
-    for (i, c) in be.chunks_exact(8).enumerate() {
-        n[3 - i] = u64::from_be_bytes(c.try_into().unwrap());
+    for (i, c) in be.as_chunks::<8>().0.iter().enumerate() {
+        n[3 - i] = u64::from_be_bytes(*c);
     }
     let bit = |k: u32| if k >= 256 { 0 } else { (n[(k / 64) as usize] >> (k % 64)) & 1 };
     (0..5).map(|l| (0..bits).fold(0u64, |acc, b| acc | (bit(l * bits + b) << b))).collect()

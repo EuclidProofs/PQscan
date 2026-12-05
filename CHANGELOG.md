@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Prebuilt binaries for Linux (x86_64, arm64), macOS (Apple silicon, Intel)
+  and Windows, built by a release workflow and attached to each GitHub
+  release with checksums.
+- `install.sh` installs the right binary without Rust and verifies its
+  checksum first.
+- Builds cleanly under the lints in Rust 1.100.
+
 ## 0.3.0
 
 - **Reachability.** A call graph from the entrypoint marks each signal as

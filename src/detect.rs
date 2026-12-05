@@ -75,7 +75,7 @@ fn read_code(elf: &Elf) -> Code {
     let mut calls = Vec::new();
     for text in elf.code() {
         let base = insns.len();
-        insns.extend(text.chunks_exact(8).map(elf::decode));
+        insns.extend(text.as_chunks::<8>().0.iter().map(elf::decode));
         let n = insns.len() - base;
         let mut i = 0;
         while i < n {
@@ -113,8 +113,8 @@ fn read_code(elf: &Elf) -> Code {
 
 fn chunks_le(b: &[u8; 32]) -> [u64; 4] {
     let mut out = [0u64; 4];
-    for (i, c) in b.chunks_exact(8).enumerate() {
-        out[i] = u64::from_le_bytes(c.try_into().unwrap());
+    for (i, c) in b.as_chunks::<8>().0.iter().enumerate() {
+        out[i] = u64::from_le_bytes(*c);
     }
     out
 }
@@ -350,8 +350,8 @@ pub fn trace_syscall(bytes: &[u8], syscall: &str) -> Vec<Vec<TraceStep>> {
 /// scalars (52-bit limbs).
 fn limbs(be: &[u8; 32], bits: u32) -> Vec<u64> {
     let mut v = [0u64; 4];
-    for (i, c) in be.chunks_exact(8).enumerate() {
-        v[3 - i] = u64::from_be_bytes(c.try_into().unwrap());
+    for (i, c) in be.as_chunks::<8>().0.iter().enumerate() {
+        v[3 - i] = u64::from_be_bytes(*c);
     }
     let bit = |n: u32| -> u64 {
         if n >= 256 {

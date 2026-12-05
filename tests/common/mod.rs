@@ -46,8 +46,8 @@ pub fn exit() -> Vec<u8> {
 
 pub fn words(key: &[u8; 32]) -> [u64; 4] {
     let mut w = [0u64; 4];
-    for (i, c) in key.chunks_exact(8).enumerate() {
-        w[i] = u64::from_le_bytes(c.try_into().unwrap());
+    for (i, c) in key.as_chunks::<8>().0.iter().enumerate() {
+        w[i] = u64::from_le_bytes(*c);
     }
     w
 }

@@ -170,7 +170,9 @@ impl<'a> Elf<'a> {
             .map(|s| s.data)
             .unwrap_or(&[]);
         sym.data
-            .chunks_exact(24)
+            .as_chunks::<24>()
+            .0
+            .iter()
             .map(|e| cstr(strtab, u32::from_le_bytes(e[0..4].try_into().unwrap()) as usize))
             .collect()
     }
@@ -185,7 +187,9 @@ impl<'a> Elf<'a> {
             .map(|s| s.data)
             .unwrap_or(&[]);
         sym.data
-            .chunks_exact(24)
+            .as_chunks::<24>()
+            .0
+            .iter()
             .map(|e| Sym {
                 name: cstr(strtab, u32::from_le_bytes(e[0..4].try_into().unwrap()) as usize),
                 is_func: e[4] & 0x0f == 2,
@@ -217,7 +221,7 @@ impl<'a> Elf<'a> {
     pub fn relocations(&self) -> Vec<(u64, u32, u32)> {
         let mut out = Vec::new();
         for s in self.sections.iter().filter(|s| s.name.starts_with(".rel") && !s.name.starts_with(".rela")) {
-            for e in s.data.chunks_exact(16) {
+            for e in s.data.as_chunks::<16>().0 {
                 let off = u64::from_le_bytes(e[0..8].try_into().unwrap());
                 let info = u64::from_le_bytes(e[8..16].try_into().unwrap());
                 out.push((off, (info & 0xffff_ffff) as u32, (info >> 32) as u32));
@@ -241,7 +245,7 @@ impl<'a> Elf<'a> {
     }
 }
 
-pub fn decode(slot: &[u8]) -> Insn {
+pub fn decode(slot: &[u8; 8]) -> Insn {
     Insn {
         opcode: slot[0],
         dst: slot[1] & 0x0f,
@@ -256,10 +260,9 @@ pub fn murmur3_32(data: &[u8], seed: u32) -> u32 {
     const C1: u32 = 0xcc9e_2d51;
     const C2: u32 = 0x1b87_3593;
     let mut h = seed;
-    let chunks = data.chunks_exact(4);
-    let rem = chunks.remainder();
+    let (chunks, rem) = data.as_chunks::<4>();
     for c in chunks {
-        let mut k = u32::from_le_bytes(c.try_into().unwrap());
+        let mut k = u32::from_le_bytes(*c);
         k = k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
         h ^= k;
         h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
