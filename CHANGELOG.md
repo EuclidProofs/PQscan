@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.2
+
+Checked against more real programs, which turned up three bugs.
+
+- **Fixed: SBPF v3 programs.** The newer format has no relocations, so a
+  function pointer is a plain data word, and its read-only data sits at
+  address 0. Functions reached only through pointers were read as part of the
+  function before them, and a signal inside one was reported as directly
+  reachable. They are now separate functions, reported as indirect.
+- **Fixed: a precompile check with an early exit was missed.** Code can test
+  the first word of an address, branch away, and test the other three later.
+  The words of a known address may now be up to 256 instruction slots apart
+  (was 32). Found in a mainnet program that checks Ed25519 signatures.
+- **Fixed: two well-known program ids spliced into one address.** Checking an
+  account against SPL Token and Token-2022 could list an address made of
+  words from both. Keys compared with an early exit are now found too.
+- **Real binaries for more paths.** New fixtures: Drift v2 (Ed25519
+  precompile), the Swig smart wallet (secp256r1 precompile), the validator's
+  BN254 test program (SBPF v3) and the ElGamal registry. 27 fixtures in all.
+- **Self-check.** `examples/selfcheck.rs` and a test verify that no jump in
+  any real binary crosses a function boundary.
+- **A note in the report** when a program is built as SBPF v1, v2 or v4,
+  which have not been checked against real programs.
+- **`verify-release` workflow**: installs the published release on all five
+  platforms and compares its ratings on the fixtures with the expected ones.
+- The epoch rewards and last restart slot sysvars are recognised.
+
 ## 0.3.1
 
 - Prebuilt binaries for Linux (x86_64, arm64), macOS (Apple silicon, Intel)

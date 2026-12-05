@@ -234,7 +234,7 @@ binaries; malformed input produces an error, not a crash.
 
 ## Results on real binaries
 
-`examples/fixtures-report.md` is the report over 23 real program binaries
+`examples/fixtures-report.md` is the report over 27 real program binaries
 fetched from their projects' public repositories:
 
 | Program | Rating | Why |
@@ -242,13 +242,23 @@ fetched from their projects' public repositories:
 | Wormhole core bridge (mainnet dump) | exposed | secp256k1 precompile address, built from four immediates in code |
 | Wormhole verify-VAA shim | exposed | `sol_secp256k1_recover` |
 | Pyth Solana receiver | exposed | `sol_secp256k1_recover` |
-| Token-2022 (two builds) | review | ZK ElGamal proof program |
+| Drift v2 | exposed | Ed25519 precompile, five calls from the entrypoint |
+| Swig smart wallet | exposed | secp256r1 (passkey) precompile and `sol_secp256k1_recover`, reached through function pointers |
+| The validator's BN254 test program (SBPF v3) | exposed | `sol_alt_bn128_group_op`, called by hash |
+| Token-2022 (two builds), ElGamal registry | review | ZK ElGamal proof program |
 | SPL Token, p-token, Associated Token, Memo, Stake, Address Lookup Table, Token Metadata, Phoenix, OpenBook, Serum, Orca Whirlpool, Meteora DLMM and others (18) | none detected | — |
 
-It has also been run against 42 programs on mainnet. Across those, the call
-graph accounts for every one of 29,697 functions: none is left without a path,
-which is what a linker that drops unused functions should produce and is the
-check that the graph is not missing edges.
+It has also been run against 45 programs on mainnet, among them programs
+built in the newer SBPF v3 format. Two checks say the call graph can be
+trusted, and both hold for every one of the 43,525 functions in those programs
+and the fixtures:
+
+- no function is left without a path from the entrypoint, which is what a
+  linker that drops unused functions should produce;
+- no jump crosses from one function into another, which is what would happen
+  if a function boundary were put in the wrong place.
+
+`cargo run --release --example selfcheck -- <files>` runs both on any binary.
 
 ## Limits
 
@@ -277,10 +287,22 @@ Read these before quoting a result.
 - **"No upgrade key" is not "can never change".** Core programs such as SPL
   Token have no upgrade authority but are still replaced through network
   upgrades.
-- **Tested only on synthetic programs:** the Ed25519 and secp256r1
-  precompiles, the BLS12-381 syscalls, limb-encoded curve constants, the
-  SBPFv2 instruction encoding and loader v4. No real program scanned so far
-  uses them.
+- **Not every path has met a real program.** Checked against deployed
+  programs: the three signature precompiles (Ed25519, secp256k1, secp256r1),
+  `sol_secp256k1_recover`, the BN254 syscalls, `sol_curve_group_op`, the ZK
+  ElGamal proof program, BN254 constants, and both program formats in use
+  (SBPF v0 and v3). Checked only on synthetic programs, because no deployed
+  program scanned so far uses them: the BLS12-381 pairing syscall,
+  `sol_curve_validate_point`, `sol_curve_multiscalar_mul`,
+  `sol_curve_decompress`, `sol_big_mod_exp` and the loader v4 account layout.
+  These syscalls go through the same lookup as the ones that have real hits,
+  and their names are checked against the validator source.
+- **Limb-encoded curve constants** are found in a real compiled curve library
+  (the scanner reads its own executable in the tests), but no Solana program
+  scanned so far embeds one.
+- **SBPF v1 and v2** change instruction encodings and were not available to
+  check against. A program built that way gets a note in the report saying
+  signals may be missed.
 - **`programs.json` is a hand-picked list, not a usage ranking.** Its ids
   resolve to programs on mainnet; the names beside them were not checked
   against an independent source.
@@ -292,12 +314,16 @@ Read these before quoting a result.
 cargo test
 cargo run --example addresses -- fixtures-real/phoenix_dex.so
 cargo run --example trace -- fixtures-real/pyth_solana_receiver.so sol_secp256k1_recover
+cargo run --release --example selfcheck -- fixtures-real/*.so
 ```
 
 Tests on synthetic programs always run. Tests on real binaries are skipped
 until the fixtures are fetched. The workflow in `.github/workflows/pqscan.yml`
 runs both on every push and can run the mainnet scan on demand
-(Actions → pqscan → Run workflow).
+(Actions → pqscan → Run workflow). A second workflow, `verify-release.yml`,
+installs the published release on Linux (x86_64, arm64), macOS (Apple silicon,
+Intel) and Windows the way a user would, scans the fixtures with it and
+compares every rating with `tests/expected-fixture-ratings.csv`.
 
 ## Licence
 

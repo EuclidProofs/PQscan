@@ -199,3 +199,25 @@ fn save_elf_needs_an_output_directory() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--save-elf needs --out"));
 }
+
+/// The scanner links curve25519-dalek and a TLS library, so its own
+/// executable is a real compiled binary that embeds curve libraries. It is
+/// not a Solana program, but the constants are stored the same way.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_real_compiled_curve_library_is_recognised_in_limb_form() {
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_pqscan")).unwrap();
+    let r = pqscan::detect::analyze_elf(&bytes, "pqscan", None);
+    let detail = |signal: &str| {
+        r.findings
+            .iter()
+            .find(|f| f.signal == signal)
+            .unwrap_or_else(|| panic!("{signal} not found in {:?}", r.findings))
+            .detail
+            .clone()
+    };
+    // curve25519-dalek keeps field elements in 51-bit limbs.
+    assert!(detail("curve-constant:Ed25519 curve constant d").contains("in 51-bit limbs"));
+    // The TLS library carries P-256 for certificate signatures.
+    let _ = detail("curve-constant:P-256 group order");
+}

@@ -30,13 +30,19 @@ const OP_XOR64_REG: u8 = 0xaf;
 /// How far back to look for the memory word a compared register came from.
 const COMPARE_LOOKBACK: usize = 6;
 
-/// How far apart (in instruction slots) the four 8-byte halves of one
-/// address may be and still count as one address.
-const ADDR_WINDOW: usize = 32;
+/// How far apart (in instruction slots) the four 8-byte words of one known
+/// address may be loaded and still count as that address. A comparison often
+/// tests the first word, branches away, and tests the other three later: in
+/// one oracle program on mainnet they are 42 slots apart. Four exact
+/// 64-bit values do not turn up near each other by chance, so the window can
+/// be generous.
+const ADDR_WINDOW: usize = 256;
 /// Window for the limbs of one curve constant loaded as immediates.
 const LIMB_WINDOW: usize = 96;
 /// Largest gap between consecutive 64-bit immediates of one embedded key.
 const KEY_GAP: usize = 8;
+/// Largest span of one compared key when a branch separates its words.
+const BRANCH_GAP: usize = 64;
 /// Upper bound on embedded-key candidates kept per program.
 const MAX_KEYS: usize = 128;
 
@@ -234,6 +240,22 @@ fn looks_like_data(b: &[u8; 32]) -> bool {
     printable >= 24 || flat >= 6
 }
 
+/// True for a value that is not a well-known address although every one of
+/// its 8-byte words is a word of one, in the same position. Code that checks
+/// an account against two programs interleaves their words, so three words of
+/// the SPL Token id can sit next to the first word of the Token-2022 id.
+///
+/// One shared word is not enough to say this. A program seen on mainnet
+/// compares against a value that has the first eight bytes of the Token-2022
+/// id and 24 other bytes: a mistyped constant, and really in the binary.
+fn spliced_from_known_addresses(b: &[u8; 32]) -> bool {
+    static KNOWN: std::sync::OnceLock<Vec<[u64; 4]>> = std::sync::OnceLock::new();
+    let known =
+        KNOWN.get_or_init(|| KNOWN_ADDRS.iter().filter_map(|k| known::decode_b58(k.b58)).map(|a| chunks_le(&a)).collect());
+    let words = chunks_le(b);
+    !known.contains(&words) && (0..4).all(|i| known.iter().any(|k| k[i] == words[i]))
+}
+
 /// One place where code handles a 32-byte constant.
 struct KeyUse {
     bytes: [u8; 32],
@@ -255,7 +277,11 @@ fn key_uses(code: &Code) -> Vec<KeyUse> {
     while i + 4 <= used.len() {
         let g = &used[i..i + 4];
         let kind = g[0].1;
-        let together = g.windows(2).all(|w| w[1].0.slot - w[0].0.slot <= KEY_GAP);
+        // The words sit next to each other, except that a comparison may
+        // test one word, branch, and test the rest further on.
+        let wide_gaps = g.windows(2).filter(|w| w[1].0.slot - w[0].0.slot > KEY_GAP).count();
+        let span = g[3].0.slot - g[0].0.slot;
+        let together = wide_gaps == 0 || (kind.compare && wide_gaps == 1 && span <= BRANCH_GAP);
         let same = g.iter().all(|(_, u)| u.compare == kind.compare && u.base == kind.base);
         let mut parts: Vec<(i16, u64)> = g.iter().map(|(im, u)| (u.off, im.value)).collect();
         parts.sort();
@@ -276,7 +302,7 @@ fn key_uses(code: &Code) -> Vec<KeyUse> {
             for (n, (_, v)) in parts.iter().enumerate() {
                 b[n * 8..n * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            if !looks_like_data(&b) {
+            if !looks_like_data(&b) && !spliced_from_known_addresses(&b) {
                 out.push(KeyUse { bytes: b, compared: kind.compare, slot: g[0].0.slot });
             }
             i += 4;
@@ -403,6 +429,15 @@ pub fn analyze_elf_with(bytes: &[u8], name: &str, program_id: Option<&str>, opts
     if elf.machine != 247 && elf.machine != 263 {
         notes.push(format!("unexpected ELF machine type {} (expected BPF)", elf.machine));
     }
+    // Versions 0 and 3 are what the toolchain builds and what is deployed.
+    // Version 2 moves instruction encodings around; nothing built that way
+    // was available to check against, so say so instead of guessing.
+    if !matches!(elf.flags, 0 | 3) {
+        notes.push(format!(
+            "built as SBPF v{}: pqscan is checked against real v0 and v3 programs only, so signals may be missed",
+            elf.flags
+        ));
+    }
     let graph = CallGraph::build(&elf, &code.insns);
     if !code.insns.is_empty() && !graph.usable {
         notes.push("entrypoint not found; reachability was not analysed".into());
@@ -421,7 +456,13 @@ pub fn analyze_elf_with(bytes: &[u8], name: &str, program_id: Option<&str>, opts
     let xrefs = |file_off: usize| -> Vec<usize> {
         elf.sections
             .iter()
-            .find(|s| s.addr != 0 && !s.data.is_empty() && file_off >= s.offset && file_off - s.offset < s.data.len())
+            .find(|s| {
+                // Mapped sections only. The newest format maps read-only data at address 0.
+                s.flags & elf::SHF_ALLOC != 0
+                    && !s.data.is_empty()
+                    && file_off >= s.offset
+                    && file_off - s.offset < s.data.len()
+            })
             .and_then(|s| index.get(&(s.addr + (file_off - s.offset) as u64)))
             .cloned()
             .unwrap_or_default()

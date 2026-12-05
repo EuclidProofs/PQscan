@@ -59,6 +59,21 @@ fetch orca-so/whirlpools $ORCA legacy-sdk/whirlpool/tests/external_program/whirl
 METEORA=1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1
 fetch MeteoraAg/dlmm-sdk $METEORA commons/tests/artifacts/lb_clmm_prod.so meteora_dlmm.so
 
+# The full Drift program, which verifies signed orders through the Ed25519 precompile.
+MARGINFI=eaec844cebf0d926429032f2d5005fe37b7b9aaa
+fetch mrgnlabs/marginfi-v2 $MARGINFI tests/fixtures/drift.so drift_v2.so
+
+# The validator's own pairing test program, built in the SBPFv3 format.
+AGAVE=1e809a7adad6b413f70c3e2171ab7a89b4fa9e87
+fetch anza-xyz/agave $AGAVE cli/tests/fixtures/alt_bn128.so agave_alt_bn128_sbpfv3.so
+
+TOKEN2022=24a7513f0d65329b8fb0ddce9a9e42252c60f44d
+fetch solana-program/token-2022 $TOKEN2022 clients/rust-legacy/tests/fixtures/spl_elgamal_registry.so spl_elgamal_registry.so
+
+# The Swig smart wallet, which checks passkey signatures through the secp256r1 precompile.
+SWIG=5ca5557244c858245f247b49ffe4a0a9b3a0943d
+fetch anagrambuild/swig-ts $SWIG examples/secp-ui/test-validator/genesis/swig.so swig_wallet.so
+
 # macOS ships shasum, Linux ships sha256sum.
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$dest" && sha256sum -c ../fixtures.sha256)

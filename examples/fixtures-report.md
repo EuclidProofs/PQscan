@@ -1,6 +1,6 @@
 # pqscan report
 
-Scanned with pqscan 0.3.0 (Euclid Research).
+Scanned with pqscan 0.3.2 (Euclid Research).
 
 What each program relies on that the network's post-quantum migration does not replace. This is static analysis of the deployed binary: a signal shows that the cryptography is present and whether the entrypoint can reach it, not what the program uses it for.
 
@@ -8,17 +8,21 @@ What each program relies on that the network's post-quantum migration does not r
 
 | Rating | Programs |
 |---|---|
-| Exposed | 3 |
-| Review | 2 |
+| Exposed | 6 |
+| Review | 3 |
 | None detected | 18 |
 
 ## Programs
 
 | Program | Rating | What breaks | Reachable | Control | Signals |
 |---|---|---|---|---|---|
+| agave_alt_bn128_sbpfv3 | exposed | forgeable proof | yes | local file | sol_alt_bn128_group_op |
+| drift_v2 | exposed | forgeable authority | yes | local file | Ed25519SigVerify111111111111111111111111111 |
 | pyth_solana_receiver | exposed | forgeable authority | yes | local file | sol_secp256k1_recover |
+| swig_wallet | exposed | forgeable authority | indirect only | local file | Secp256r1SigVerify1111111111111111111111111, sol_secp256k1_recover |
 | wormhole_core_bridge_mainnet | exposed | forgeable authority | yes | local file | KeccakSecp256k11111111111111111111111111111 |
 | wormhole_verify_vaa_shim | exposed | forgeable authority | yes | local file | sol_secp256k1_recover |
+| spl_elgamal_registry | review | broken privacy | yes | local file | ZkE1Gama1Proof11111111111111111111111111111 |
 | spl_token_2022_11_0_0 | review | broken privacy, needs review | yes | local file | ZkE1Gama1Proof11111111111111111111111111111, sol_curve_group_op |
 | token_2022_mollusk | review | broken privacy | yes | local file | ZkE1Gama1Proof11111111111111111111111111111 |
 | address_lookup_table | none detected | — | — | local file | — |
@@ -42,6 +46,44 @@ What each program relies on that the network's post-quantum migration does not r
 
 ## Details
 
+### agave_alt_bn128_sbpfv3
+
+- Rating: **exposed**
+- Control: local file
+- Binary size: 43496 bytes
+- Call graph: 44 functions, 22 reachable from the entrypoint by direct calls, 22 only through indirect calls, 0 with no path found
+
+| Severity | What breaks | Reachable | Finding |
+|---|---|---|---|
+| exposed | forgeable proof | yes | `sol_alt_bn128_group_op`: BN254 curve and pairing operations (Groth16-style proof verification) (37 call sites). Reachable from the entrypoint: it sits in the entrypoint function. |
+
+### drift_v2
+
+- Rating: **exposed**
+- Control: local file
+- Binary size: 5987552 bytes
+- Call graph: 2706 functions, 1668 reachable from the entrypoint by direct calls, 1038 only through indirect calls, 0 with no path found
+
+| Severity | What breaks | Reachable | Finding |
+|---|---|---|---|
+| exposed | forgeable authority | yes | Reference to the Ed25519 precompile (1 copy in data): the program checks signatures over messages it chooses itself. Reachable from the entrypoint, 5 calls deep. |
+| info | info | yes | Reference to the instructions sysvar (1 copy in data, built from immediates in code 4 times): instruction introspection, the usual way to read a precompile's result. Reachable from the entrypoint, 4 calls deep. |
+| info | info | — | 13 addresses stored or compared in code, other than well-known programs: 11 on the Ed25519 curve (a private key can exist), 2 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
+
+Embedded addresses that are valid keys:
+
+- `dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH`: stored
+- `srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX`: stored
+- `6JjHXLheGSNvvexgzMthEcgjkcirDrGduc3HAKB2P1v2`: stored
+- `JUP3c2Uh3WA4Ng34tw6kPd2G4C5BB21Xo36Je1s32Ph`: stored
+- `JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB`: stored
+- `JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4`: stored
+- `HDwcJBJXjL9FpJ7UBsYBtaDjsBUhuLCUYoz3zr8SWWaQ`: stored
+- `G6EoTTTgpkNBtVXo96EQp2m6uwwVh2Kt6YidjkmQqoha`: stored
+- `MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD`: stored
+- `opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb`: stored
+- `PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY`: stored
+
 ### pyth_solana_receiver
 
 - Rating: **exposed**
@@ -58,6 +100,24 @@ Embedded addresses that are valid keys:
 
 - `G6EoTTTgpkNBtVXo96EQp2m6uwwVh2Kt6YidjkmQqoha`: stored
 - `HDwcJBJXjL9FpJ7UBsYBtaDjsBUhuLCUYoz3zr8SWWaQ`: stored
+
+### swig_wallet
+
+- Rating: **exposed**
+- Control: local file
+- Binary size: 125120 bytes
+- Call graph: 193 functions, 92 reachable from the entrypoint by direct calls, 101 only through indirect calls, 0 with no path found
+
+| Severity | What breaks | Reachable | Finding |
+|---|---|---|---|
+| exposed | forgeable authority | indirect only | Reference to the secp256r1 (P-256) precompile (built from immediates in code 1 time): the program checks signatures over messages it chooses itself. Reachable only through an indirect call. |
+| exposed | forgeable authority | indirect only | `sol_secp256k1_recover`: recovers ECDSA (secp256k1) public keys inside the program (1 call site). Reachable only through an indirect call. |
+| info | info | indirect only | Reference to the instructions sysvar (built from immediates in code 1 time): instruction introspection, the usual way to read a precompile's result. Reachable only through an indirect call. |
+| info | info | — | 1 address stored or compared in code, other than well-known programs: 1 on the Ed25519 curve (a private key can exist), 0 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
+
+Embedded addresses that are valid keys:
+
+- `swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB`: compared
 
 ### wormhole_core_bridge_mainnet
 
@@ -86,6 +146,18 @@ Embedded addresses that are valid keys:
 Embedded addresses that are valid keys:
 
 - `EFaNWErqAtVWufdNb7yofSHHfWFos843DFpu4JBw24at`: compared and stored
+
+### spl_elgamal_registry
+
+- Rating: **review**
+- Control: local file
+- Binary size: 83400 bytes
+- Call graph: 152 functions, 68 reachable from the entrypoint by direct calls, 84 only through indirect calls, 0 with no path found
+
+| Severity | What breaks | Reachable | Finding |
+|---|---|---|---|
+| review | broken privacy | yes | Reference to the ZK ElGamal proof program (built from immediates in code 2 times): confidential balances and their proofs rest on the discrete-log problem; encrypted data recorded today can be decrypted later. Reachable from the entrypoint, 2 calls deep. |
+| info | info | yes | Reference to the instructions sysvar (built from immediates in code 1 time): instruction introspection, the usual way to read a precompile's result. Reachable from the entrypoint, 4 calls deep. |
 
 ### spl_token_2022_11_0_0
 

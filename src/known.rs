@@ -44,6 +44,8 @@ pub const KNOWN_ADDRS: &[KnownAddr] = &[
     KnownAddr { b58: "SysvarRecentB1ockHashes11111111111111111111", name: "recent blockhashes sysvar", kind: AddrKind::Benign },
     KnownAddr { b58: "SysvarFees111111111111111111111111111111111", name: "fees sysvar", kind: AddrKind::Benign },
     KnownAddr { b58: "SysvarRewards111111111111111111111111111111", name: "rewards sysvar", kind: AddrKind::Benign },
+    KnownAddr { b58: "SysvarEpochRewards1111111111111111111111111", name: "epoch rewards sysvar", kind: AddrKind::Benign },
+    KnownAddr { b58: "SysvarLastRestartS1ot1111111111111111111111", name: "last restart slot sysvar", kind: AddrKind::Benign },
     KnownAddr { b58: "ComputeBudget111111111111111111111111111111", name: "Compute Budget", kind: AddrKind::Benign },
     KnownAddr { b58: "BPFLoaderUpgradeab1e11111111111111111111111", name: "Upgradeable BPF loader", kind: AddrKind::Benign },
     KnownAddr { b58: "BPFLoader2111111111111111111111111111111111", name: "BPF loader v2", kind: AddrKind::Benign },

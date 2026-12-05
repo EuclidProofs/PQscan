@@ -1,0 +1,87 @@
+name: verify release
+
+# Installs the latest published release on every supported platform, the way a
+# user would, and runs real scans with it. This is what shows that the Intel
+# Mac and Windows binaries work, not only that they were built.
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verify-release.yml
+      - install.sh
+      - tests/expected-fixture-ratings.csv
+  workflow_dispatch:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install with the install script
+        if: runner.os != 'Windows'
+        run: |
+          uname -sm
+          PQSCAN_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh | tee install.log
+          grep -q "pqscan-${{ matrix.target }}.tar.gz" install.log
+          echo "BIN=$RUNNER_TEMP/bin/pqscan" >> "$GITHUB_ENV"
+
+      - name: Install from the zip (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/${{ github.repository }}/releases/latest/download
+          name=pqscan-${{ matrix.target }}
+          curl -fsSL --retry 3 -O "$base/$name.zip" -O "$base/$name.zip.sha256"
+          sha256sum -c "$name.zip.sha256"
+          7z x "$name.zip" > /dev/null
+          echo "BIN=$RUNNER_TEMP/$name/pqscan.exe" >> "$GITHUB_ENV"
+
+      - name: The binary starts
+        run: |
+          "$BIN" --version
+          "$BIN" --help | head -3
+
+      - name: Fetch real program binaries
+        run: ./scripts/fetch-fixtures.sh
+
+      - name: Scan them and compare every rating
+        run: |
+          set +e
+          "$BIN" fixtures-real --out out --fail-on exposed
+          status=$?
+          set -e
+          echo "exit status $status"
+          [ "$status" -eq 2 ]
+          tail -n +2 out/results.csv | cut -d, -f1,3 | tr -d '\r' | LC_ALL=C sort > got.csv
+          diff --strip-trailing-cr got.csv tests/expected-fixture-ratings.csv
+          echo "all $(wc -l < got.csv | tr -d ' ') ratings match"
+          test -s out/report.md && test -s out/results.json
+
+      - name: Scan one program live on mainnet
+        # The public endpoint sometimes refuses cloud runners, so a failure
+        # here is reported but does not fail the job.
+        continue-on-error: true
+        run: |
+          "$BIN" worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth --delay 1 | tee live.txt
+          grep -q "^exposed" live.txt

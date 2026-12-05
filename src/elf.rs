@@ -5,6 +5,8 @@
 
 pub const SHT_NOBITS: u32 = 8;
 pub const SHF_EXECINSTR: u64 = 0x4;
+/// Set on sections that are mapped into the program's memory.
+pub const SHF_ALLOC: u64 = 0x2;
 /// Relocation type the loader uses to patch a `call` with a syscall hash.
 pub const R_BPF_64_32: u32 = 10;
 
@@ -213,7 +215,7 @@ impl<'a> Elf<'a> {
     pub fn locate(&self, vaddr: u64) -> Option<(&Section<'a>, usize)> {
         self.sections.iter().find_map(|s| {
             let off = vaddr.checked_sub(s.addr)? as usize;
-            (s.addr != 0 && off < s.data.len()).then_some((s, off))
+            (s.flags & SHF_ALLOC != 0 && off < s.data.len()).then_some((s, off))
         })
     }
 

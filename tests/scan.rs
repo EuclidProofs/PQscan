@@ -377,3 +377,88 @@ fn reports_render_in_all_three_formats() {
     assert_eq!(csv.lines().count(), 4);
     assert!(csv.contains("\"bridge, \"\"v2\"\" | main\""), "commas and quotes must be quoted: {csv}");
 }
+
+/// `ldxdw r2, [r6+off]; lddw r3, v; jne r2, r3`: one word of a comparison.
+fn compare_word(off: i16, v: u64) -> Vec<u8> {
+    let mut c = ldxdw(2, 6, off);
+    c.extend(lddw(3, v));
+    c.extend(jne_reg(2, 3, 20));
+    c
+}
+
+/// A comparison that tests the first word, runs `gap` other instructions,
+/// then tests the remaining three.
+fn compare_with_early_exit(k: &[u8; 32], gap: usize) -> Program {
+    let w = words(k);
+    let mut p = Program::new();
+    p.code(compare_word(0, w[0]));
+    for _ in 0..gap {
+        p.code(ins(0xb7, 0, 0, 0, 0));
+    }
+    p.code(compare_word(8, w[1])).code(compare_word(16, w[2])).code(compare_word(24, w[3]));
+    p
+}
+
+#[test]
+fn precompile_address_checked_with_an_early_exit_is_found() {
+    // Seen in an oracle program on mainnet, where the words of the Ed25519
+    // precompile id are 42 slots apart.
+    let id = "Ed25519SigVerify111111111111111111111111111";
+    let r = scan(&compare_with_early_exit(&key(id), 40));
+    assert_eq!(r.rating, Rating::Exposed);
+    assert!(has(&r, &format!("address:{id}")));
+}
+
+#[test]
+fn key_compared_with_an_early_exit_is_reported() {
+    let r = scan(&compare_with_early_exit(&key(ON_CURVE), 40));
+    let found: Vec<(&str, &str)> = r.embedded_keys.iter().map(|k| (k.address.as_str(), k.usage.as_str())).collect();
+    assert_eq!(found, [(ON_CURVE, "compared")]);
+}
+
+#[test]
+fn words_far_apart_are_not_one_key() {
+    let r = scan(&compare_with_early_exit(&key(ON_CURVE), 200));
+    assert!(r.embedded_keys.is_empty(), "{:?}", r.embedded_keys);
+}
+
+const SPL_TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const TOKEN_2022: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+#[test]
+fn words_of_two_well_known_programs_are_not_joined_into_a_new_address() {
+    // `owner == TOKEN || owner == TOKEN_2022` as one mainnet program compiles
+    // it: the last three words of one id, then the first word of the other.
+    let (a, b) = (words(&key(SPL_TOKEN)), words(&key(TOKEN_2022)));
+    let mut p = Program::new();
+    p.code(compare_word(8, a[1])).code(compare_word(16, a[2])).code(compare_word(24, a[3])).code(compare_word(0, b[0]));
+    let r = scan(&p);
+    assert!(r.embedded_keys.is_empty(), "{:?}", r.embedded_keys);
+}
+
+#[test]
+fn a_constant_that_shares_eight_bytes_with_a_well_known_program_is_kept() {
+    // A mistyped program id, right for eight bytes and wrong after. It is
+    // really in the binary, so it must not be mistaken for a splice.
+    let mut k = key(TOKEN_2022);
+    for b in &mut k[8..] {
+        *b ^= 0x5a;
+    }
+    let mut p = Program::new();
+    p.code(compare_key(&k));
+    let r = scan(&p);
+    let found: Vec<&str> = r.embedded_keys.iter().map(|k| k.address.as_str()).collect();
+    assert_eq!(found, [pqscan::known::encode_b58(&k)]);
+}
+
+#[test]
+fn an_unchecked_program_format_is_called_out() {
+    let mut p = Program::new();
+    p.call_import("sol_secp256k1_recover");
+    let mut bytes = p.build();
+    assert!(analyze_elf(&bytes, "v0", None).notes.is_empty());
+    bytes[0x30] = 2; // e_flags: SBPF v2
+    let r = analyze_elf(&bytes, "v2", None);
+    assert!(r.notes.iter().any(|n| n.contains("SBPF v2")), "{:?}", r.notes);
+    assert_eq!(r.rating, Rating::Exposed);
+}

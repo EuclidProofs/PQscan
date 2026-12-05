@@ -219,3 +219,84 @@ fn meteora_wallet_addresses_are_compared_not_just_stored() {
         assert!(k.usage.starts_with("compared"), "{addr}: {}", k.usage);
     }
 }
+
+#[test]
+fn drift_verifies_signed_orders_through_the_ed25519_precompile() {
+    // The only real binary in the set that uses the Ed25519 precompile.
+    let Some(bytes) = load("drift_v2.so") else { return };
+    let r = analyze_elf(&bytes, "drift", None);
+    assert_eq!(r.rating, Rating::Exposed);
+    let f = r
+        .findings
+        .iter()
+        .find(|f| f.signal == "address:Ed25519SigVerify111111111111111111111111111")
+        .expect("Ed25519 precompile reference");
+    assert_eq!(f.reach, Some(pqscan::graph::Reach::Direct));
+    assert!(f.depth.is_some_and(|d| (1..=10).contains(&d)), "depth {:?}", f.depth);
+    assert_eq!(r.labels(), vec!["forgeable authority"]);
+    let g = r.graph.unwrap();
+    assert!(g.functions > 2000, "the full Drift program has thousands of functions, found {}", g.functions);
+}
+
+#[test]
+fn sbpf_v3_program_is_read_correctly() {
+    // Built by the validator's own test suite in the newest program format:
+    // no relocations, no symbol table, syscalls called by hash, code mapped
+    // at 0x100000000 and function pointers stored as plain data words.
+    let Some(bytes) = load("agave_alt_bn128_sbpfv3.so") else { return };
+    let elf = pqscan::elf::Elf::parse(&bytes).unwrap();
+    assert_eq!(elf.flags, 3, "this fixture should be SBPFv3");
+    assert!(elf.relocations().is_empty() && elf.dyn_syms().is_empty());
+
+    let r = analyze_elf(&bytes, "alt_bn128", None);
+    assert_eq!(r.rating, Rating::Exposed);
+    assert_eq!(r.labels(), vec!["forgeable proof"]);
+    let f = r.findings.iter().find(|f| f.signal == "syscall:sol_alt_bn128_group_op").unwrap();
+    assert_eq!(f.count, 37, "call sites are found by syscall hash");
+    assert_eq!(f.reach, Some(pqscan::graph::Reach::Direct));
+    // Eight functions here are reached only through pointers kept in data.
+    let g = r.graph.unwrap();
+    assert_eq!(g.no_path, 0, "{g:?}");
+    assert!(g.indirect >= 8, "{g:?}");
+}
+
+#[test]
+fn elgamal_registry_refers_to_the_zk_proof_program() {
+    let Some((rating, s)) = signals("spl_elgamal_registry.so") else { return };
+    assert_eq!(rating, Rating::Review);
+    assert_eq!(s, ["address:ZkE1Gama1Proof11111111111111111111111111111"]);
+}
+
+#[test]
+fn swig_wallet_checks_passkeys_through_the_secp256r1_precompile() {
+    // A real binary for the passkey path. Swig picks the check for each kind
+    // of key through a table of function pointers, so the path is indirect.
+    let Some(bytes) = load("swig_wallet.so") else { return };
+    let r = analyze_elf(&bytes, "swig", None);
+    assert_eq!(r.rating, Rating::Exposed);
+    assert_eq!(r.labels(), vec!["forgeable authority"]);
+    for signal in ["address:Secp256r1SigVerify1111111111111111111111111", "syscall:sol_secp256k1_recover"] {
+        let f = r.findings.iter().find(|f| f.signal == signal).unwrap_or_else(|| panic!("no {signal}"));
+        assert_eq!(f.reach, Some(pqscan::graph::Reach::Indirect), "{signal}");
+    }
+}
+
+#[test]
+fn no_jump_in_any_real_binary_crosses_a_function_boundary() {
+    // Compiled code never jumps from one function into another. If the call
+    // graph put a boundary in the wrong place, some jump would cross it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures-real");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "so") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let elf = pqscan::elf::Elf::parse(&bytes).unwrap();
+        let text = elf.code()[0];
+        let insns: Vec<_> = text.as_chunks::<8>().0.iter().map(pqscan::elf::decode).collect();
+        let graph = pqscan::graph::CallGraph::build(&elf, &insns);
+        assert_eq!(graph.crossing_jumps(&insns), 0, "{}", path.display());
+    }
+}

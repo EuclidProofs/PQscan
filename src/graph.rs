@@ -18,6 +18,9 @@ use crate::elf::{self, Elf, Insn};
 const OP_CALL: u8 = 0x85;
 const OP_CALLX: u8 = 0x8d;
 const OP_LDDW: u8 = 0x18;
+const OP_JA: u8 = 0x05;
+const OP_EXIT: u8 = 0x95;
+const OP_RETURN: u8 = 0x9d;
 
 /// How a piece of code relates to the entrypoint. Ordered weakest to strongest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -146,6 +149,28 @@ impl CallGraph {
             }
         }
 
+        // Newer formats have no relocations at all. There a vtable entry is
+        // just a data word that holds a code address. A number can look like
+        // one by chance, so the address must also be where a function can
+        // begin: at the top of the code or straight after an instruction
+        // that never falls through.
+        let can_begin = |t: usize| -> bool {
+            if t == 0 {
+                return true;
+            }
+            let second_half_of_lddw = t >= 2 && insns[t - 2].opcode == OP_LDDW;
+            !second_half_of_lddw && matches!(insns[t - 1].opcode, OP_EXIT | OP_RETURN | OP_JA | OP_CALL | OP_CALLX)
+        };
+        if relocs.is_empty() {
+            for sec in elf.sections.iter().filter(|s| s.sh_type == 1 && s.flags & elf::SHF_EXECINSTR == 0) {
+                for w in sec.data.as_chunks::<8>().0 {
+                    if let Some(t) = slot_of(u64::from_le_bytes(*w)).filter(|t| can_begin(*t)) {
+                        taken.insert(t);
+                    }
+                }
+            }
+        }
+
         // Direct call edges, by call-site slot.
         let mut calls: Vec<(usize, usize)> = Vec::new();
         let mut has_indirect_call = false;
@@ -158,7 +183,7 @@ impl CallGraph {
                     // as a constant is the only sign of a function pointer.
                     if relocs.is_empty() && i + 1 < n {
                         let v = (ins.imm as u32 as u64) | ((insns[i + 1].imm as u32 as u64) << 32);
-                        if let Some(t) = slot_of(v) {
+                        if let Some(t) = slot_of(v).filter(|t| can_begin(*t)) {
                             taken.insert(t);
                         }
                     }
@@ -307,6 +332,32 @@ impl CallGraph {
     pub fn slot_of(&self, vaddr: u64) -> Option<usize> {
         let off = vaddr.checked_sub(self.text_addr)?;
         (off % 8 == 0 && ((off / 8) as usize) < self.slots).then_some((off / 8) as usize)
+    }
+
+    /// Jumps that land in a different function from the one they are in.
+    /// Compiled code never does this, so anything above zero means a function
+    /// boundary was placed where there is none. A self-check for tests.
+    pub fn crossing_jumps(&self, insns: &[Insn]) -> usize {
+        let n = self.slots.min(insns.len());
+        let mut crossing = 0;
+        let mut i = 0;
+        while i < n {
+            let op = insns[i].opcode;
+            if op == OP_LDDW {
+                i += 2;
+                continue;
+            }
+            let is_jump = op & 0x07 == 0x05 && !matches!(op, OP_CALL | OP_CALLX | OP_EXIT | OP_RETURN);
+            if is_jump {
+                let t = i as i64 + 1 + insns[i].off as i64;
+                let lands = (t >= 0 && (t as usize) < n).then(|| self.function_of(t as usize)).flatten();
+                if lands != self.function_of(i) {
+                    crossing += 1;
+                }
+            }
+            i += 1;
+        }
+        crossing
     }
 
     pub fn stats(&self) -> GraphStats {

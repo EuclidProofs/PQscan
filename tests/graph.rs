@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use pqscan::detect::{analyze_elf, analyze_elf_with, link_dependencies, Options};
+use pqscan::elf::murmur3_32;
 use pqscan::graph::Reach;
 use pqscan::known::decode_b58;
 use pqscan::model::{Finding, Rating, Report};
@@ -310,4 +311,36 @@ fn part_of_a_limb_constant_is_not_a_match() {
         p.data(&w.to_le_bytes());
     }
     assert_eq!(scan(&p).rating, Rating::NoneDetected);
+}
+
+/// A `call` to the secp256k1 recovery syscall by hash, with no relocation.
+fn recover_by_hash() -> Vec<u8> {
+    call(murmur3_32(b"sol_secp256k1_recover", 0) as i32)
+}
+
+#[test]
+fn without_relocations_a_code_address_in_data_marks_a_function() {
+    // The newest format has no relocations: a function pointer is a plain
+    // data word. Without it the handler would be read as part of the entry
+    // function and its syscall reported as directly reachable.
+    let mut p = Program::new();
+    p.code(callx(1)).exit();
+    let handler = p.here();
+    p.code(recover_by_hash()).exit();
+    p.data(&(TEXT_ADDR + handler as u64 * 8).to_le_bytes());
+    let r = scan(&p);
+    assert_eq!(finding(&r, RECOVER).reach, Some(Reach::Indirect));
+    assert_eq!(r.graph.unwrap().functions, 2);
+}
+
+#[test]
+fn a_number_that_only_looks_like_a_code_address_does_not_split_a_function() {
+    // The data word equals the address of the second instruction, which
+    // follows an ordinary instruction: no function can begin there.
+    let mut p = Program::new();
+    p.code(ins(0xb7, 0, 0, 0, 0)).code(recover_by_hash()).exit();
+    p.data(&(TEXT_ADDR + 8).to_le_bytes());
+    let r = scan(&p);
+    assert_eq!(r.graph.unwrap().functions, 1);
+    assert_eq!(finding(&r, RECOVER).reach, Some(Reach::Direct));
 }
