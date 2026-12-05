@@ -1,0 +1,25 @@
+[package]
+name = "pqscan"
+version = "0.2.0"
+edition = "2021"
+description = "Post-quantum exposure scanner for Solana programs: reads a deployed program binary and reports which classical cryptography it relies on."
+keywords = ["solana", "post-quantum", "security", "sbpf", "scanner"]
+categories = ["command-line-utilities", "cryptography"]
+readme = "README.md"
+
+[[bin]]
+name = "pqscan"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+bs58 = "0.5"
+curve25519-dalek = { version = "4", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

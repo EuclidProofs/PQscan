@@ -1,0 +1,49 @@
+name: pqscan
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mainnet:
+        description: "Scan the programs in programs.json on mainnet"
+        type: boolean
+        default: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch real program binaries
+        run: ./scripts/fetch-fixtures.sh
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  mainnet:
+    if: github.event_name == 'workflow_dispatch' && inputs.mainnet
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Scan mainnet
+        env:
+          # Set a repository secret for a private endpoint. Without one the
+          # public endpoint is used, which is rate limited, hence the delay.
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
+        run: |
+          # Exit status 1 means some programs could not be fetched; keep the report.
+          ./target/release/pqscan --list programs.json --out pqscan-out --resolve-keys --delay 1.5 || [ $? -eq 1 ]
+      - name: Summary
+        run: cat pqscan-out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pqscan-mainnet
+          path: pqscan-out/
