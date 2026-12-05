@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::graph::{GraphStats, Reach};
+
 /// How much a single signal matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -77,6 +79,14 @@ pub struct Finding {
     pub detail: String,
     /// Call sites or occurrences, when countable.
     pub count: usize,
+    /// Whether the code behind this signal can run from the entrypoint.
+    /// Absent when that could not be determined.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+    /// Fewest direct calls from the entrypoint to this signal, when it is
+    /// directly reachable. 0 means it sits in the entrypoint function.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<usize>,
 }
 
 /// A 32-byte constant assembled in code that is not a well-known address.
@@ -86,9 +96,22 @@ pub struct EmbeddedKey {
     /// True if the bytes are a valid Ed25519 point, so a private key can exist.
     /// False means a program-derived address, which nobody can sign for.
     pub on_curve: bool,
+    /// `compared` (checked against an account or value, the shape of an
+    /// access check), `stored` (written out, as for a destination or a call
+    /// argument), or `compared and stored`.
+    pub usage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
     /// Filled in by an RPC lookup: `wallet`, `program`, `data account`, `not found`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved: Option<String>,
+}
+
+/// Another program in the same scan that this binary refers to.
+#[derive(Clone, Debug, Serialize)]
+pub struct Reference {
+    pub program_id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -99,6 +122,13 @@ pub struct Report {
     pub rating: Rating,
     pub findings: Vec<Finding>,
     pub embedded_keys: Vec<EmbeddedKey>,
+    /// Other programs in the scan that this one refers to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
+    /// Names of referenced programs that are rated exposed: exposure this
+    /// program inherits even if it has no cryptography of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on_exposed: Vec<String>,
     /// `upgradeable loader`, `loader v2`, `loader v4`, `local file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
@@ -112,6 +142,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_deploy_slot: Option<u64>,
     pub elf_size: usize,
+    /// Call-graph size, when the entrypoint was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<GraphStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -125,15 +158,24 @@ impl Report {
             rating: Rating::Error,
             findings: vec![],
             embedded_keys: vec![],
+            references: vec![],
+            depends_on_exposed: vec![],
             loader: None,
             upgradeable: None,
             upgrade_authority: None,
             authority_kind: None,
             last_deploy_slot: None,
             elf_size: 0,
+            graph: None,
             error: Some(msg.into()),
             notes: vec![],
         }
+    }
+
+    /// Reachability of the signals that set the rating: the strongest found.
+    pub fn reach(&self) -> Option<Reach> {
+        let top = self.findings.iter().map(|f| f.severity).max().filter(|s| *s > Severity::Info)?;
+        self.findings.iter().filter(|f| f.severity == top).filter_map(|f| f.reach).max()
     }
 
     /// The labels that drive the rating, de-duplicated, most severe first.

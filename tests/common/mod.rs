@@ -34,6 +34,12 @@ pub fn jne_reg(a: u8, b: u8, off: i16) -> Vec<u8> {
 pub fn call(imm: i32) -> Vec<u8> {
     ins(0x85, 0, 0, 0, imm)
 }
+/// `callx reg`: an indirect call.
+pub fn callx(reg: u8) -> Vec<u8> {
+    ins(0x8d, 0, 0, 0, reg as i32)
+}
+/// File offset (and virtual address) at which the code section starts.
+pub const TEXT_ADDR: u64 = 64;
 pub fn exit() -> Vec<u8> {
     ins(0x95, 0, 0, 0, 0)
 }
@@ -77,11 +83,59 @@ pub struct Program {
     pub imports: Vec<String>,
     /// (instruction slot, index into `imports`) for each relocated call.
     pub relocated_calls: Vec<(usize, usize)>,
+    /// Slot of the entrypoint; `None` leaves the ELF without one.
+    pub entry: Option<usize>,
+    /// Function symbols defined by the program: (name, slot).
+    pub functions: Vec<(String, usize)>,
+    /// Slots of `lddw` instructions that hold an address inside the binary.
+    pub address_loads: Vec<usize>,
+    /// Offsets into the data section of 8-byte pointers into the binary.
+    pub data_pointers: Vec<usize>,
 }
 
 impl Program {
     pub fn new() -> Program {
-        Program::default()
+        Program { entry: Some(0), ..Program::default() }
+    }
+
+    /// Slot the next instruction will occupy.
+    pub fn here(&self) -> usize {
+        self.text.len() / 8
+    }
+
+    /// Append a direct call to the function at `target` slot.
+    pub fn call_fn(&mut self, target: usize) -> &mut Program {
+        let imm = target as i64 - (self.here() as i64 + 1);
+        self.text.extend(ins(0x85, 0, 1, 0, imm as i32));
+        self
+    }
+
+    /// Append `lddw reg, <address of the function at target slot>`, marked
+    /// with the relocation a linker emits for a function pointer.
+    pub fn load_fn_address(&mut self, reg: u8, target: usize) -> &mut Program {
+        self.address_loads.push(self.here());
+        self.text.extend(lddw(reg, TEXT_ADDR + target as u64 * 8));
+        self
+    }
+
+    /// Append a pointer to the function at `target` slot to the data section,
+    /// as a vtable entry would be.
+    pub fn data_fn_pointer(&mut self, target: usize) -> &mut Program {
+        self.data_pointers.push(self.rodata.len());
+        self.rodata.extend_from_slice(&(TEXT_ADDR + target as u64 * 8).to_le_bytes());
+        self
+    }
+
+    /// Declare a function symbol at the current position.
+    pub fn function(&mut self, name: &str) -> usize {
+        let at = self.here();
+        self.functions.push((name.to_string(), at));
+        at
+    }
+
+    pub fn exit(&mut self) -> &mut Program {
+        self.text.extend(exit());
+        self
     }
 
     /// Append a `call` to an imported syscall, patched by a relocation.
@@ -123,6 +177,17 @@ impl Program {
             e[4] = 0x10; // global, no type
             dynsym.extend(e);
         }
+        for (name, slot) in &self.functions {
+            let off = dynstr.len() as u32;
+            dynstr.extend_from_slice(name.as_bytes());
+            dynstr.push(0);
+            let mut e = vec![0u8; 24];
+            e[0..4].copy_from_slice(&off.to_le_bytes());
+            e[4] = 0x12; // global function
+            e[6..8].copy_from_slice(&1u16.to_le_bytes()); // defined in .text
+            e[8..16].copy_from_slice(&(TEXT_ADDR + *slot as u64 * 8).to_le_bytes());
+            dynsym.extend(e);
+        }
 
         let names = [".text", ".rodata", ".dynsym", ".dynstr", ".rel.dyn", ".shstrtab"];
         let mut shstr = vec![0u8];
@@ -133,11 +198,20 @@ impl Program {
             shstr.push(0);
         }
 
-        let text_off = 64usize;
+        let text_off = TEXT_ADDR as usize;
+        let rodata_off = text_off + text.len();
         let mut rel = Vec::new();
         for (slot, sym) in &self.relocated_calls {
             rel.extend_from_slice(&((text_off + slot * 8) as u64).to_le_bytes());
             rel.extend_from_slice(&((((*sym as u64) + 1) << 32) | 10).to_le_bytes());
+        }
+        for slot in &self.address_loads {
+            rel.extend_from_slice(&((text_off + slot * 8) as u64).to_le_bytes());
+            rel.extend_from_slice(&8u64.to_le_bytes());
+        }
+        for off in &self.data_pointers {
+            rel.extend_from_slice(&((rodata_off + off) as u64).to_le_bytes());
+            rel.extend_from_slice(&8u64.to_le_bytes());
         }
 
         let bodies: [&[u8]; 6] = [&text, &self.rodata, &dynsym, &dynstr, &rel, &shstr];
@@ -170,6 +244,9 @@ impl Program {
         file[6] = 1;
         file[0x10..0x12].copy_from_slice(&3u16.to_le_bytes()); // shared object
         file[0x12..0x14].copy_from_slice(&247u16.to_le_bytes()); // BPF
+        if let Some(slot) = self.entry {
+            file[0x18..0x20].copy_from_slice(&(TEXT_ADDR + slot as u64 * 8).to_le_bytes());
+        }
         file[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
         file[0x34..0x36].copy_from_slice(&64u16.to_le_bytes());
         file[0x3A..0x3C].copy_from_slice(&64u16.to_le_bytes());

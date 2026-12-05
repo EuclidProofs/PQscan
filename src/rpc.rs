@@ -249,24 +249,43 @@ pub fn resolve_embedded_keys<T: Transport>(rpc: &Rpc<T>, reports: &mut [Report])
         }
     };
     for r in reports.iter_mut() {
-        let mut wallets = Vec::new();
+        let mut wallets: Vec<String> = Vec::new();
+        let mut checked = 0;
+        let mut reach = None;
         for k in r.embedded_keys.iter_mut().filter(|k| k.on_curve) {
             let what = kind(&k.address);
             if what == "wallet" {
-                wallets.push(k.address.clone());
+                wallets.push(format!("{} ({})", k.address, k.usage));
+                if k.usage.starts_with("compared") {
+                    checked += 1;
+                }
+                reach = reach.max(k.reach);
             }
             k.resolved = Some(what);
         }
         if !wallets.is_empty() {
+            let role = if checked == wallets.len() {
+                "The program compares an account against it, which is the shape of an authority check, so that authority would be a single Ed25519 key."
+            } else if checked == 0 {
+                "The program only writes it out, as it would for a payment destination or a call argument, so it is less likely to be an authority."
+            } else {
+                "Where the program compares an account against one, that is the shape of an authority check, and the authority would be a single Ed25519 key."
+            };
+            let reach_note = crate::detect::reach_note(reach, None);
             r.findings.push(Finding {
                 signal: "embedded-wallet-key".into(),
                 severity: Severity::Review,
                 label: Label::ForgeableAuthority,
                 detail: format!(
-                    "Hardcoded wallet address ({}). If the program treats it as an authority, that authority is a single Ed25519 key.",
-                    wallets.join(", ")
+                    "Hardcoded wallet {}: {}. {}{}",
+                    if wallets.len() == 1 { "address" } else { "addresses" },
+                    wallets.join(", "),
+                    role,
+                    reach_note
                 ),
                 count: wallets.len(),
+                reach,
+                depth: None,
             });
             r.findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.signal.cmp(&b.signal)));
             if r.rating != crate::model::Rating::Error {

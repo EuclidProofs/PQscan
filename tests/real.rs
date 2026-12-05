@@ -169,3 +169,53 @@ fn token_2022_no_longer_reports_a_spliced_token_id() {
         assert!(!found.iter().any(|a| a.starts_with("TokenzQdBNt")), "{name}: {found:?}");
     }
 }
+
+#[test]
+fn every_function_in_every_real_binary_is_accounted_for() {
+    // Linkers drop functions nothing refers to, so in a deployed program every
+    // function should be reachable from the entrypoint, directly or through a
+    // function pointer. A function left with no path would mean the call
+    // graph is missing edges, and its "no path" verdicts could not be trusted.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures-real");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let mut checked = 0;
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "so") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let r = analyze_elf(&std::fs::read(&path).unwrap(), &name, None);
+        let g = r.graph.unwrap_or_else(|| panic!("{name}: no call graph"));
+        assert!(g.functions > 10, "{name}: only {} functions found", g.functions);
+        assert_eq!(g.no_path, 0, "{name}: {} of {} functions have no path", g.no_path, g.functions);
+        assert!(g.direct > 0, "{name}");
+        checked += 1;
+    }
+    assert!(checked == 0 || checked >= 20, "only {checked} fixtures present");
+}
+
+#[test]
+fn exposed_signals_in_real_binaries_are_reachable_from_the_entrypoint() {
+    for (file, signal) in [
+        ("wormhole_core_bridge_mainnet.so", "address:KeccakSecp256k11111111111111111111111111111"),
+        ("wormhole_verify_vaa_shim.so", "syscall:sol_secp256k1_recover"),
+        ("pyth_solana_receiver.so", "syscall:sol_secp256k1_recover"),
+    ] {
+        let Some(bytes) = load(file) else { continue };
+        let r = analyze_elf(&bytes, file, None);
+        let f = r.findings.iter().find(|f| f.signal == signal).unwrap_or_else(|| panic!("{file}: no {signal}"));
+        assert_eq!(f.reach, Some(pqscan::graph::Reach::Direct), "{file}");
+        assert!(f.depth.is_some_and(|d| (1..=10).contains(&d)), "{file}: depth {:?}", f.depth);
+    }
+}
+
+#[test]
+fn meteora_wallet_addresses_are_compared_not_just_stored() {
+    let Some(bytes) = load("meteora_dlmm.so") else { return };
+    let r = analyze_elf(&bytes, "meteora", None);
+    for addr in ["5unTfT2kssBuNvHPY6LbJfJpLqEcdMxGYLWHwShaeTLi", "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX"] {
+        let k = r.embedded_keys.iter().find(|k| k.address == addr).unwrap_or_else(|| panic!("{addr} missing"));
+        assert!(k.usage.starts_with("compared"), "{addr}: {}", k.usage);
+    }
+}

@@ -5,8 +5,10 @@
 //! crate reads a deployed sBPF binary and reports which elliptic-curve
 //! cryptography it relies on, what would break, and who can still fix it.
 
+pub mod baseline;
 pub mod detect;
 pub mod elf;
+pub mod graph;
 pub mod known;
 pub mod model;
 pub mod report;

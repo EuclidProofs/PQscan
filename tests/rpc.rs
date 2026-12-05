@@ -225,7 +225,11 @@ fn embedded_addresses_are_resolved_and_a_wallet_becomes_a_finding() {
     assert_eq!(what(&encode_b58(&program)), "program");
     assert_eq!(what(&encode_b58(&ghost)), "not found");
     assert_eq!(reports[0].rating, Rating::Review);
-    assert!(reports[0].findings.iter().any(|f| f.signal == "embedded-wallet-key" && f.count == 1));
+    let f = reports[0].findings.iter().find(|f| f.signal == "embedded-wallet-key").unwrap();
+    assert_eq!(f.count, 1);
+    // The test program writes the address out; it never compares against it.
+    assert!(f.detail.contains("(stored)"), "{}", f.detail);
+    assert!(f.detail.contains("less likely to be an authority"), "{}", f.detail);
     assert_eq!(reports[1].rating, Rating::NoneDetected);
     assert_eq!(client.transport.calls.borrow().as_slice(), ["getMultipleAccounts"]);
 }
@@ -236,4 +240,18 @@ fn nothing_to_resolve_makes_no_rpc_call() {
     let client = rpc(Fake::default());
     resolve_embedded_keys(&client, &mut reports).unwrap();
     assert!(client.transport.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_wallet_the_program_checks_against_is_called_an_authority_check() {
+    let mut p = Program::new();
+    p.code(compare_key(&key(WALLET)));
+    let mut reports = vec![analyze_elf(&p.build(), "p", None)];
+    let mut f = Fake::default();
+    f.add(WALLET, SYSTEM, false, &[]);
+    resolve_embedded_keys(&rpc(f), &mut reports).unwrap();
+    let finding = reports[0].findings.iter().find(|f| f.signal == "embedded-wallet-key").unwrap();
+    assert!(finding.detail.contains("(compared)"), "{}", finding.detail);
+    assert!(finding.detail.contains("shape of an authority check"), "{}", finding.detail);
+    assert_eq!(finding.reach, Some(pqscan::graph::Reach::Direct));
 }

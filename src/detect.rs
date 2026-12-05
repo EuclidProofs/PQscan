@@ -1,17 +1,20 @@
 //! Static analysis of one sBPF program binary.
 //!
-//! Five passes, all over the bytes that are actually deployed:
+//! Passes, all over the bytes that are actually deployed:
 //! 1. syscalls the program imports or calls,
 //! 2. references to signature precompiles and proof programs,
 //! 3. curve parameters compiled into the binary,
-//! 4. 32-byte addresses assembled in code (embedded keys),
-//! 5. a rating and a "what breaks" label for each signal.
+//! 4. 32-byte addresses the code stores or compares (embedded keys),
+//! 5. whether each signal can run from the entrypoint (see `graph`),
+//! 6. references to other programs in the same scan,
+//! 7. a rating and a "what breaks" label for each signal.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::elf::{self, Elf};
+use crate::graph::{CallGraph, Reach};
 use crate::known::{self, AddrKind, CURVE_CONSTS, KNOWN_ADDRS, SYSCALLS};
-use crate::model::{EmbeddedKey, Finding, Label, Rating, Report, Severity};
+use crate::model::{EmbeddedKey, Finding, Label, Rating, Reference, Report, Severity};
 
 const OP_LDDW: u8 = 0x18;
 const OP_CALL: u8 = 0x85;
@@ -30,10 +33,20 @@ const COMPARE_LOOKBACK: usize = 6;
 /// How far apart (in instruction slots) the four 8-byte halves of one
 /// address may be and still count as one address.
 const ADDR_WINDOW: usize = 32;
+/// Window for the limbs of one curve constant loaded as immediates.
+const LIMB_WINDOW: usize = 96;
 /// Largest gap between consecutive 64-bit immediates of one embedded key.
 const KEY_GAP: usize = 8;
 /// Upper bound on embedded-key candidates kept per program.
-const MAX_KEYS: usize = 64;
+const MAX_KEYS: usize = 128;
+
+/// Extra context for a scan.
+#[derive(Default)]
+pub struct Options<'a> {
+    /// Other programs in the same scan: (address, name). A reference to one
+    /// of them is recorded so inherited exposure can be worked out afterwards.
+    pub watch: &'a [([u8; 32], String)],
+}
 
 /// An immediate value loaded by one instruction.
 struct Imm {
@@ -50,8 +63,8 @@ struct Code {
     /// Every instruction slot, sections separated by a gap of empty slots.
     insns: Vec<elf::Insn>,
     imms: Vec<Imm>,
-    /// Immediates of every `call` instruction.
-    calls: Vec<i32>,
+    /// (slot, immediate) of every `call` instruction.
+    calls: Vec<(usize, i32)>,
 }
 
 const EMPTY: elf::Insn = elf::Insn { opcode: 0, dst: 0, src: 0, off: 0, imm: 0 };
@@ -87,13 +100,13 @@ fn read_code(elf: &Elf) -> Code {
                 (OP_MOV32_IMM, _) => {
                     imms.push(Imm { slot: base + i, value: ins.imm as u32 as u64, wide: false, reg: ins.dst })
                 }
-                (OP_CALL, _) => calls.push(ins.imm),
+                (OP_CALL, _) => calls.push((base + i, ins.imm)),
                 _ => {}
             }
             i += 1;
         }
         // Keep sections apart so a window never spans two of them.
-        insns.extend(std::iter::repeat_n(EMPTY, ADDR_WINDOW + 1));
+        insns.extend(std::iter::repeat_n(EMPTY, LIMB_WINDOW + 1));
     }
     Code { insns, imms, calls }
 }
@@ -106,20 +119,21 @@ fn chunks_le(b: &[u8; 32]) -> [u64; 4] {
     out
 }
 
-fn count_raw(hay: &[u8], needle: &[u8]) -> usize {
+/// File offsets of every non-overlapping occurrence of `needle`.
+fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
     if needle.is_empty() || hay.len() < needle.len() {
-        return 0;
+        return out;
     }
     let first = needle[0];
-    let mut n = 0;
-    let mut i = 0;
     let last = hay.len() - needle.len();
+    let mut i = 0;
     while i <= last {
         match hay[i..=last].iter().position(|&b| b == first) {
             Some(p) => {
                 i += p;
                 if &hay[i..i + needle.len()] == needle {
-                    n += 1;
+                    out.push(i);
                     i += needle.len();
                 } else {
                     i += 1;
@@ -128,33 +142,33 @@ fn count_raw(hay: &[u8], needle: &[u8]) -> usize {
             None => break,
         }
     }
-    n
+    out
 }
 
-/// Times an address is assembled in code from four immediates.
-fn count_in_code(addr: &[u8; 32], index: &HashMap<u64, Vec<usize>>) -> usize {
-    let chunks = chunks_le(addr);
-    // Addresses made mostly of small values would match unrelated code.
-    if chunks.iter().filter(|c| **c >> 32 != 0).count() < 2 {
-        return 0;
+/// Slots where every value in `words` is loaded within `window` of the rarest one.
+/// Values that fit in 32 bits are too common to anchor on, so at least two
+/// must be wide.
+fn loaded_together(words: &[u64], index: &HashMap<u64, Vec<usize>>, window: usize) -> Vec<usize> {
+    if words.iter().filter(|c| **c >> 32 != 0).count() < 2 {
+        return vec![];
     }
-    let mut lists: Vec<&Vec<usize>> = Vec::with_capacity(4);
-    for c in &chunks {
+    let mut lists: Vec<&Vec<usize>> = Vec::with_capacity(words.len());
+    for c in words {
         match index.get(c) {
             Some(l) => lists.push(l),
-            None => return 0,
+            None => return vec![],
         }
     }
-    // Anchor on the rarest half, then require the other three nearby.
-    let anchor = (0..4).min_by_key(|&i| lists[i].len()).unwrap();
-    let mut hits = 0;
-    for &s in lists[anchor] {
-        let near = |l: &Vec<usize>| l.iter().any(|&t| t.abs_diff(s) <= ADDR_WINDOW);
-        if (0..4).filter(|&i| i != anchor).all(|i| near(lists[i])) {
-            hits += 1;
-        }
-    }
-    hits
+    let anchor = (0..words.len()).min_by_key(|&i| lists[i].len()).unwrap();
+    lists[anchor]
+        .iter()
+        .copied()
+        .filter(|&s| {
+            (0..words.len())
+                .filter(|&i| i != anchor)
+                .all(|i| lists[i].iter().any(|&t| t.abs_diff(s) <= window))
+        })
+        .collect()
 }
 
 pub fn is_on_curve(b: &[u8; 32]) -> bool {
@@ -220,14 +234,21 @@ fn looks_like_data(b: &[u8; 32]) -> bool {
     printable >= 24 || flat >= 6
 }
 
+/// One place where code handles a 32-byte constant.
+struct KeyUse {
+    bytes: [u8; 32],
+    /// Compared against memory (true) or written to memory (false).
+    compared: bool,
+    slot: usize,
+}
+
 /// 32-byte constants that code writes to, or compares with, four consecutive
 /// 8-byte memory words. That is how a compiled program stores or checks an
 /// address, so each result is a real 32-byte value with known byte order.
-fn embedded_keys(code: &Code) -> Vec<[u8; 32]> {
+fn key_uses(code: &Code) -> Vec<KeyUse> {
     let used: Vec<(&Imm, Slot8)> =
         code.imms.iter().filter(|i| i.wide).filter_map(|i| use_of(code, i).map(|u| (i, u))).collect();
-    let mut out: Vec<[u8; 32]> = Vec::new();
-    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    let mut out: Vec<KeyUse> = Vec::new();
     // Index just past the last accepted group.
     let mut consumed = 0;
     let mut i = 0;
@@ -255,8 +276,8 @@ fn embedded_keys(code: &Code) -> Vec<[u8; 32]> {
             for (n, (_, v)) in parts.iter().enumerate() {
                 b[n * 8..n * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            if !looks_like_data(&b) && seen.insert(b) && out.len() < MAX_KEYS {
-                out.push(b);
+            if !looks_like_data(&b) {
+                out.push(KeyUse { bytes: b, compared: kind.compare, slot: g[0].0.slot });
             }
             i += 4;
             consumed = i;
@@ -268,16 +289,78 @@ fn embedded_keys(code: &Code) -> Vec<[u8; 32]> {
 }
 
 /// Every 32-byte value the program stores or compares as four 8-byte words,
-/// well-known addresses included. Exposed for tests and tooling.
+/// well-known addresses included, in first-seen order. For tests and tooling.
 pub fn assembled_addresses(bytes: &[u8]) -> Vec<[u8; 32]> {
-    match Elf::parse(bytes) {
-        Ok(elf) => embedded_keys(&read_code(&elf)),
-        Err(_) => vec![],
+    let Ok(elf) = Elf::parse(bytes) else { return vec![] };
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    for u in key_uses(&read_code(&elf)) {
+        if !out.contains(&u.bytes) {
+            out.push(u.bytes);
+        }
     }
+    out
 }
 
-fn finding(signal: String, severity: Severity, label: Label, detail: String, count: usize) -> Finding {
-    Finding { signal, severity, label, detail, count }
+/// One function on the way from the entrypoint to a call site.
+pub struct TraceStep {
+    /// First instruction slot of the function.
+    pub start: usize,
+    /// Addresses the function stores or compares.
+    pub addresses: Vec<[u8; 32]>,
+}
+
+/// For every call site of `syscall`, the chain of functions from the
+/// entrypoint to it, with the addresses each function handles. This is what
+/// to read when asking what a signal is used for.
+pub fn trace_syscall(bytes: &[u8], syscall: &str) -> Vec<Vec<TraceStep>> {
+    let Ok(elf) = Elf::parse(bytes) else { return vec![] };
+    let code = read_code(&elf);
+    let graph = CallGraph::build(&elf, &code.insns);
+    let uses = key_uses(&code);
+    let symbols = elf.dyn_syms();
+    let hash = elf::murmur3_32(syscall.as_bytes(), 0) as i32;
+    let mut sites: Vec<usize> = code.calls.iter().filter(|c| c.1 == hash).map(|c| c.0).collect();
+    for (off, ty, sym) in elf.relocations() {
+        if ty == elf::R_BPF_64_32 && symbols.get(sym as usize).is_some_and(|s| s.name == syscall) {
+            sites.extend(graph.slot_of(off));
+        }
+    }
+    sites
+        .into_iter()
+        .filter_map(|s| graph.path_to(s))
+        .map(|path| {
+            path.into_iter()
+                .map(|start| {
+                    let end = graph.function_end(start);
+                    let mut addresses: Vec<[u8; 32]> = Vec::new();
+                    for u in uses.iter().filter(|u| u.slot >= start && u.slot < end) {
+                        if !addresses.contains(&u.bytes) {
+                            addresses.push(u.bytes);
+                        }
+                    }
+                    TraceStep { start, addresses }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Split a 256-bit big-endian value into `bits`-wide limbs, least significant
+/// first. This is how curve libraries keep field elements (51-bit limbs) and
+/// scalars (52-bit limbs).
+fn limbs(be: &[u8; 32], bits: u32) -> Vec<u64> {
+    let mut v = [0u64; 4];
+    for (i, c) in be.chunks_exact(8).enumerate() {
+        v[3 - i] = u64::from_be_bytes(c.try_into().unwrap());
+    }
+    let bit = |n: u32| -> u64 {
+        if n >= 256 {
+            0
+        } else {
+            (v[(n / 64) as usize] >> (n % 64)) & 1
+        }
+    };
+    (0..5).map(|l| (0..bits).fold(0u64, |acc, b| acc | (bit(l * bits + b) << b))).collect()
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -288,8 +371,25 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+pub(crate) fn reach_note(r: Option<Reach>, depth: Option<usize>) -> String {
+    match (r, depth) {
+        (Some(Reach::Direct), Some(0)) => " Reachable from the entrypoint: it sits in the entrypoint function.".into(),
+        (Some(Reach::Direct), Some(d)) => {
+            format!(" Reachable from the entrypoint, {} deep.", plural(d, "call", "calls"))
+        }
+        (Some(Reach::Direct), None) => " Reachable from the entrypoint.".into(),
+        (Some(Reach::Indirect), _) => " Reachable only through an indirect call.".into(),
+        (Some(Reach::NoPath), _) => " No path from the entrypoint was found; this may be unused code.".into(),
+        (None, _) => String::new(),
+    }
+}
+
 /// Analyse one program binary. Never panics on malformed input.
 pub fn analyze_elf(bytes: &[u8], name: &str, program_id: Option<&str>) -> Report {
+    analyze_elf_with(bytes, name, program_id, &Options::default())
+}
+
+pub fn analyze_elf_with(bytes: &[u8], name: &str, program_id: Option<&str>, opts: &Options) -> Report {
     let elf = match Elf::parse(bytes) {
         Ok(e) => e,
         Err(e) => return Report::error(name, program_id, e),
@@ -303,29 +403,54 @@ pub fn analyze_elf(bytes: &[u8], name: &str, program_id: Option<&str>) -> Report
     if elf.machine != 247 && elf.machine != 263 {
         notes.push(format!("unexpected ELF machine type {} (expected BPF)", elf.machine));
     }
+    let graph = CallGraph::build(&elf, &code.insns);
+    if !code.insns.is_empty() && !graph.usable {
+        notes.push("entrypoint not found; reachability was not analysed".into());
+    }
+    let best = |slots: &[usize]| -> Option<Reach> { slots.iter().filter_map(|&s| graph.reach(s)).max() };
+    let depth = |slots: &[usize]| -> Option<usize> {
+        slots.iter().filter_map(|&s| graph.path_to(s)).map(|p| p.len() - 1).min()
+    };
+
+    // Immediate value -> slots that load it.
+    let mut index: HashMap<u64, Vec<usize>> = HashMap::new();
+    for i in &code.imms {
+        index.entry(i.value).or_default().push(i.slot);
+    }
+    // Slots of code that points at a file offset (a constant kept in data).
+    let xrefs = |file_off: usize| -> Vec<usize> {
+        elf.sections
+            .iter()
+            .find(|s| s.addr != 0 && !s.data.is_empty() && file_off >= s.offset && file_off - s.offset < s.data.len())
+            .and_then(|s| index.get(&(s.addr + (file_off - s.offset) as u64)))
+            .cloned()
+            .unwrap_or_default()
+    };
 
     // 1. Syscalls: imported by name (relocated calls) or called by hash.
-    let symbols = elf.dyn_symbols();
-    let mut reloc_calls: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, ty, sym) in elf.relocations() {
+    let symbols = elf.dyn_syms();
+    let mut reloc_sites: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut reloc_count: BTreeMap<&str, usize> = BTreeMap::new();
+    for (off, ty, sym) in elf.relocations() {
         if ty == elf::R_BPF_64_32 {
-            if let Some(n) = symbols.get(sym as usize) {
-                if let Some(s) = SYSCALLS.iter().find(|s| s.name == n) {
-                    *reloc_calls.entry(s.name).or_default() += 1;
+            if let Some(sc) = symbols.get(sym as usize).and_then(|n| SYSCALLS.iter().find(|s| s.name == n.name)) {
+                *reloc_count.entry(sc.name).or_default() += 1;
+                if let Some(slot) = graph.slot_of(off) {
+                    reloc_sites.entry(sc.name).or_default().push(slot);
                 }
             }
         }
     }
     for sc in SYSCALLS {
-        let imported = symbols.iter().any(|s| s == sc.name);
+        let imported = symbols.iter().any(|s| s.name == sc.name);
         let hash = elf::murmur3_32(sc.name.as_bytes(), 0) as i32;
-        let by_hash = code.calls.iter().filter(|&&c| c == hash).count();
-        let by_reloc = reloc_calls.get(sc.name).copied().unwrap_or(0);
+        let mut slots: Vec<usize> = code.calls.iter().filter(|c| c.1 == hash).map(|c| c.0).collect();
+        let by_hash = slots.len();
+        slots.extend(reloc_sites.get(sc.name).into_iter().flatten().copied());
+        let sites = by_hash + reloc_count.get(sc.name).copied().unwrap_or(0);
         let mut needle = sc.name.as_bytes().to_vec();
         needle.push(0);
-        let named = imported || count_raw(elf.bytes, &needle) > 0;
-        let sites = by_hash + by_reloc;
-        if sites == 0 && !named {
+        if sites == 0 && !imported && find_all(elf.content, &needle).is_empty() {
             continue;
         }
         let where_ = if sites > 0 {
@@ -333,33 +458,38 @@ pub fn analyze_elf(bytes: &[u8], name: &str, program_id: Option<&str>) -> Report
         } else {
             "imported, no call site resolved".to_string()
         };
-        findings.push(finding(
-            format!("syscall:{}", sc.name),
-            sc.severity,
-            sc.label,
-            format!("`{}`: {} ({}).", sc.name, sc.meaning, where_),
-            sites,
-        ));
+        let (reach, depth) = (best(&slots), depth(&slots));
+        findings.push(Finding {
+            signal: format!("syscall:{}", sc.name),
+            severity: sc.severity,
+            label: sc.label,
+            detail: format!("`{}`: {} ({}).{}", sc.name, sc.meaning, where_, reach_note(reach, depth)),
+            count: sites,
+            reach,
+            depth,
+        });
     }
 
     // 2. Precompiles and proof programs, as raw bytes or built in code.
-    let mut index: HashMap<u64, Vec<usize>> = HashMap::new();
-    for i in &code.imms {
-        index.entry(i.value).or_default().push(i.slot);
-    }
     for k in KNOWN_ADDRS.iter().filter(|k| k.kind != AddrKind::Benign) {
         let addr = known::decode_b58(k.b58).expect("known address");
-        let raw = count_raw(elf.bytes, &addr);
-        let built = count_in_code(&addr, &index);
-        if raw + built == 0 {
+        let mut raw = find_all(elf.content, &addr);
+        let built = loaded_together(&chunks_le(&addr), &index, ADDR_WINDOW);
+        // Some programs keep an address as base58 text and parse it at run time.
+        let text = find_all(elf.content, k.b58.as_bytes());
+        if raw.is_empty() && built.is_empty() && text.is_empty() {
             continue;
         }
         let mut how = Vec::new();
-        if raw > 0 {
-            how.push(format!("{} in data", plural(raw, "copy", "copies")));
+        if !raw.is_empty() {
+            how.push(format!("{} in data", plural(raw.len(), "copy", "copies")));
         }
-        if built > 0 {
-            how.push(format!("built from immediates in code {}", plural(built, "time", "times")));
+        if !text.is_empty() {
+            how.push(format!("{} as text", plural(text.len(), "copy", "copies")));
+            raw.extend(text);
+        }
+        if !built.is_empty() {
+            how.push(format!("built from immediates in code {}", plural(built.len(), "time", "times")));
         }
         let (severity, label, meaning) = match k.kind {
             AddrKind::SigPrecompile => (
@@ -379,55 +509,133 @@ pub fn analyze_elf(bytes: &[u8], name: &str, program_id: Option<&str>) -> Report
             ),
             AddrKind::Benign => unreachable!(),
         };
-        findings.push(finding(
-            format!("address:{}", k.b58),
+        let mut slots = built.clone();
+        for off in &raw {
+            slots.extend(xrefs(*off));
+        }
+        let (reach, depth) = (best(&slots), depth(&slots));
+        findings.push(Finding {
+            signal: format!("address:{}", k.b58),
             severity,
             label,
-            format!("Reference to the {} ({}): {}.", k.name, how.join(", "), meaning),
-            raw + built,
-        ));
+            detail: format!(
+                "Reference to the {} ({}): {}.{}",
+                k.name,
+                how.join(", "),
+                meaning,
+                reach_note(reach, depth)
+            ),
+            count: raw.len() + built.len(),
+            reach,
+            depth,
+        });
     }
 
-    // 3. Curve parameters compiled into the binary.
+    // 3. Curve parameters compiled into the binary: as bytes in either order,
+    //    or as the 51- and 52-bit limbs that curve libraries use.
     for c in CURVE_CONSTS {
         let be = known::hex32(c.hex_be);
         let mut le = be;
         le.reverse();
-        let n = count_raw(elf.bytes, &be) + count_raw(elf.bytes, &le);
-        if n > 0 {
-            findings.push(finding(
-                format!("curve-constant:{}", c.name),
-                Severity::Review,
-                Label::Review,
-                format!("The {} is compiled into the binary: an elliptic-curve library is embedded.", c.name),
-                n,
-            ));
+        let mut hits = find_all(elf.content, &be);
+        hits.extend(find_all(elf.content, &le));
+        let mut slots: Vec<usize> = hits.iter().flat_map(|o| xrefs(*o)).collect();
+        let mut count = hits.len();
+        let mut form = "";
+        for bits in [51u32, 52] {
+            let l = limbs(&be, bits);
+            let raw: Vec<u8> = l.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let in_data = find_all(elf.content, &raw);
+            let in_code = loaded_together(&l, &index, LIMB_WINDOW);
+            if !in_data.is_empty() || !in_code.is_empty() {
+                form = if bits == 51 { " in 51-bit limbs" } else { " in 52-bit limbs" };
+                count += in_data.len() + in_code.len();
+                slots.extend(in_data.iter().flat_map(|o| xrefs(*o)));
+                slots.extend(in_code);
+            }
         }
-    }
-
-    // 4. Addresses assembled in code that are not well-known programs.
-    let own = program_id.and_then(known::decode_b58);
-    let mut keys: Vec<EmbeddedKey> = Vec::new();
-    for b in embedded_keys(&code) {
-        if known::known_name(&b).is_some() || Some(b) == own {
+        if count == 0 {
             continue;
         }
-        keys.push(EmbeddedKey { address: known::encode_b58(&b), on_curve: is_on_curve(&b), resolved: None });
+        let (reach, depth) = (best(&slots), depth(&slots));
+        findings.push(Finding {
+            signal: format!("curve-constant:{}", c.name),
+            severity: Severity::Review,
+            label: Label::Review,
+            detail: format!(
+                "The {} is compiled into the binary{}: an elliptic-curve library is embedded.{}",
+                c.name,
+                form,
+                reach_note(reach, depth)
+            ),
+            count,
+            reach,
+            depth,
+        });
+    }
+
+    // 4. Addresses stored or compared in code that are not well-known programs.
+    let own = program_id.and_then(known::decode_b58);
+    let uses = key_uses(&code);
+    let mut keys: Vec<EmbeddedKey> = Vec::new();
+    let mut order: Vec<[u8; 32]> = Vec::new();
+    for u in &uses {
+        if !order.contains(&u.bytes) {
+            order.push(u.bytes);
+        }
+    }
+    for b in order.iter() {
+        if keys.len() >= MAX_KEYS {
+            break;
+        }
+        if known::known_name(b).is_some() || Some(*b) == own {
+            continue;
+        }
+        let mine: Vec<&KeyUse> = uses.iter().filter(|u| u.bytes == *b).collect();
+        let (cmp, sto) = (mine.iter().any(|u| u.compared), mine.iter().any(|u| !u.compared));
+        let slots: Vec<usize> = mine.iter().map(|u| u.slot).collect();
+        keys.push(EmbeddedKey {
+            address: known::encode_b58(b),
+            on_curve: is_on_curve(b),
+            usage: match (cmp, sto) {
+                (true, true) => "compared and stored",
+                (true, false) => "compared",
+                _ => "stored",
+            }
+            .into(),
+            reach: best(&slots),
+            resolved: None,
+        });
     }
     if !keys.is_empty() {
         let on = keys.iter().filter(|k| k.on_curve).count();
-        findings.push(finding(
-            "embedded-addresses".into(),
-            Severity::Info,
-            Label::Info,
-            format!(
+        findings.push(Finding {
+            signal: "embedded-addresses".into(),
+            severity: Severity::Info,
+            label: Label::Info,
+            detail: format!(
                 "{} stored or compared in code, other than well-known programs: {} on the Ed25519 curve (a private key can exist), {} off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart.",
                 plural(keys.len(), "address", "addresses"),
                 on,
                 keys.len() - on,
             ),
-            keys.len(),
-        ));
+            count: keys.len(),
+            reach: None,
+            depth: None,
+        });
+    }
+
+    // 6. Other programs in this scan that the binary refers to.
+    let mut references: Vec<Reference> = Vec::new();
+    for (addr, wname) in opts.watch {
+        if Some(*addr) == own {
+            continue;
+        }
+        let in_code = order.contains(addr) || !loaded_together(&chunks_le(addr), &index, ADDR_WINDOW).is_empty();
+        let b58 = known::encode_b58(addr);
+        if in_code || !find_all(elf.content, addr).is_empty() || !find_all(elf.content, b58.as_bytes()).is_empty() {
+            references.push(Reference { program_id: known::encode_b58(addr), name: wname.clone() });
+        }
     }
 
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.signal.cmp(&b.signal)));
@@ -438,12 +646,15 @@ pub fn analyze_elf(bytes: &[u8], name: &str, program_id: Option<&str>) -> Report
         rating,
         findings,
         embedded_keys: keys,
+        references,
+        depends_on_exposed: vec![],
         loader: None,
         upgradeable: None,
         upgrade_authority: None,
         authority_kind: None,
         last_deploy_slot: None,
         elf_size: bytes.len(),
+        graph: graph.usable.then(|| graph.stats()),
         error: None,
         notes,
     }
@@ -454,5 +665,63 @@ pub fn rate(findings: &[Finding]) -> Rating {
         Some(Severity::Exposed) => Rating::Exposed,
         Some(Severity::Review) => Rating::Review,
         _ => Rating::NoneDetected,
+    }
+}
+
+/// Work out inherited exposure across one scan: a program that refers to
+/// another program rated exposed relies on that program's cryptography, even
+/// if it has none of its own. Ratings are not changed.
+pub fn link_dependencies(reports: &mut [Report]) {
+    let exposed: Vec<(String, String)> = reports
+        .iter()
+        .filter(|r| r.rating == Rating::Exposed)
+        .filter_map(|r| r.program_id.clone().map(|id| (id, r.name.clone())))
+        .collect();
+    for r in reports.iter_mut() {
+        let mut deps: Vec<String> = r
+            .references
+            .iter()
+            .filter_map(|f| exposed.iter().find(|(id, _)| *id == f.program_id).map(|(_, n)| n.clone()))
+            .collect();
+        deps.sort();
+        deps.dedup();
+        r.depends_on_exposed = deps;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limbs_recombine_to_the_original_value() {
+        // Ed25519 curve constant d.
+        let be = known::hex32("52036CEE2B6FFE738CC740797779E89800700A4D4141D8AB75EB4DCA135978A3");
+        for bits in [51u32, 52] {
+            let l = limbs(&be, bits);
+            assert_eq!(l.len(), 5);
+            assert!(l.iter().all(|w| *w < 1u64 << bits));
+            let mut acc = [0u8; 40];
+            for (i, w) in l.iter().enumerate() {
+                for b in 0..bits {
+                    if (w >> b) & 1 == 1 {
+                        let n = (i as u32 * bits + b) as usize;
+                        acc[n / 8] |= 1 << (n % 8);
+                    }
+                }
+            }
+            let mut le = be;
+            le.reverse();
+            assert_eq!(&acc[..32], &le[..]);
+        }
+    }
+
+    #[test]
+    fn limbs_of_d_match_the_values_curve25519_dalek_publishes() {
+        let be = known::hex32("52036CEE2B6FFE738CC740797779E89800700A4D4141D8AB75EB4DCA135978A3");
+        assert_eq!(
+            limbs(&be, 51),
+            [929955233495203, 466365720129213, 1662059464998953, 2033849074728123, 1442794654840575]
+        );
     }
 }

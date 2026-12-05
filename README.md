@@ -9,8 +9,9 @@ that verifies publisher signatures, a passkey wallet, or an on-chain proof
 verifier keeps relying on elliptic curves after the network has moved on, and
 each needs its own upgrade path.
 
-`pqscan` reads a deployed program binary and reports what it relies on, what
-would break, and whether anyone can still fix it. It needs no source code.
+`pqscan` reads a deployed program binary and reports what it relies on, whether
+that code can run, what would break, and whether anyone can still fix it. It
+needs no source code.
 
 ```
 $ pqscan wormhole_core_bridge_mainnet.so --fail-on exposed
@@ -22,11 +23,13 @@ $ echo $?
 ## Install
 
 ```
+cargo install --git https://github.com/EuclidProofs/PQscan
+# or, from a checkout
 cargo install --path .
 ```
 
-One static binary, no runtime dependencies. Scanning 23 real programs (11 MB of
-bytecode) takes about 0.3 seconds.
+One static binary, no runtime dependencies. Scanning 42 mainnet programs
+(100 MB of program accounts) takes under three seconds once they are on disk.
 
 ## Use
 
@@ -38,32 +41,57 @@ pqscan target/deploy/
 # programs on mainnet, by id
 pqscan worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth --rpc https://your-rpc
 
-# the bundled list of widely used programs, with a full report
+# a list of programs, with a full report
 pqscan --list programs.json --out out/ --resolve-keys
 
-# in CI: fail the build if the program gains a classical-crypto dependency
-pqscan target/deploy/ --fail-on exposed
+# keep the binaries, then repeat the scan later without a network
+pqscan --list programs.json --out out/ --save-elf
+pqscan --list programs.json --elf-dir out/elf --out again/
 ```
 
 `--out DIR` writes `report.md`, `results.json` and `results.csv`.
 `--json` prints the results to stdout. Run `pqscan --help` for every option.
 
-Exit status: `0` scan finished, `2` a program is at or above `--fail-on`,
-`1` a program could not be scanned or the arguments were wrong.
+### In CI
 
-## What it checks
+```
+# fail if the program is exposed at all
+pqscan target/deploy/ --fail-on exposed
+
+# or accept what is there today and fail only when a change adds something
+pqscan target/deploy/ --out pq/            # once, commit pq/results.json
+pqscan target/deploy/ --baseline pq/results.json
+```
+
+A bridge is exposed by design, so `--fail-on` would fail its build forever.
+`--baseline` is for that case: it fails only on a signal the earlier scan did
+not have.
+
+Exit status: `0` scan finished, `2` a program is at or above `--fail-on` or
+has something new against `--baseline`, `1` a program could not be scanned or
+the arguments were wrong.
+
+## What it reports
+
+### Signals
 
 | Signal | Meaning | Rating | What breaks |
 |---|---|---|---|
 | Reference to the Ed25519, secp256k1 or secp256r1 precompile | verifies signatures over messages the program chooses | exposed | forgeable authority |
-| `sol_secp256k1_recover` syscall | recovers ECDSA keys in the program | exposed | forgeable authority |
-| `sol_alt_bn128_*` syscalls | pairing-based proof verification (Groth16 and similar) | exposed | forgeable proof |
+| `sol_secp256k1_recover` | recovers ECDSA keys in the program | exposed | forgeable authority |
+| `sol_alt_bn128_group_op`, `sol_alt_bn128_compression` | BN254 pairing proofs (Groth16 and similar) | exposed | forgeable proof |
+| `sol_curve_pairing_map` | BLS12-381 pairing (BLS signatures, pairing proofs) | exposed | forgeable proof |
 | Reference to the ZK ElGamal proof program | confidential balances and their proofs | review | broken privacy |
-| `sol_curve_*` syscalls | discrete-log cryptography | review | needs review |
-| `sol_big_mod_exp` syscall | possible RSA-style checks | review | needs review |
+| `sol_curve_group_op`, `_validate_point`, `_multiscalar_mul`, `_decompress` | curve25519 or BLS12-381 arithmetic | review | needs review |
+| `sol_big_mod_exp` | possible RSA-style checks | review | needs review |
 | Curve parameters compiled into the binary | an embedded curve library | review | needs review |
-| Hardcoded wallet address (with `--resolve-keys`) | a fixed Ed25519 key the program may treat as an authority | review | forgeable authority |
+| Hardcoded wallet address (with `--resolve-keys`) | a fixed Ed25519 key | review | forgeable authority |
 | `sol_poseidon`, instructions sysvar | context only | info | — |
+
+The syscall and precompile lists were checked against the validator source
+(anza-xyz/agave, commit `1e809a7`, 3 December 2026). That source registers
+exactly three precompiles and no post-quantum signature syscall, so there is
+no "already migrated" signal to detect yet.
 
 The three "what breaks" labels:
 
@@ -72,30 +100,69 @@ The three "what breaks" labels:
 - **Broken privacy.** Data encrypted under the curve can be decrypted. This one
   is live today: ciphertext recorded now can be decrypted later.
 
-For programs fetched by id it also reports **control**: whether the program has
-no upgrade key, is upgradeable by a single key, or is upgradeable by a derived
-address (a multisig vault or governance). An exposed program with no upgrade
-key cannot be fixed by its team; a fix means a new deployment that users move
-to, or, for programs maintained by the core developers, a network upgrade.
+### Reachability
+
+For each signal, whether the code behind it can run:
+
+- **yes**: a chain of direct calls leads from the entrypoint to it. The report
+  gives the length of the shortest chain.
+- **indirect only**: it sits in a function the entrypoint reaches only through
+  a function pointer or trait object.
+- **no path found**: neither. This may be unused code.
+
+Reachability never changes a rating. `cargo run --example trace -- program.so
+sol_secp256k1_recover` prints the chain of functions to a call site and the
+addresses each one handles, which is where to start reading when the question
+is what a signal is for.
+
+### Inherited exposure
+
+When several programs are scanned together, each report lists the exposed
+programs whose address its binary contains. A token bridge with no
+cryptography of its own that calls into a core bridge is the typical case. The
+address is found whether it is stored as bytes, assembled in code, or kept as
+base58 text.
+
+### Control
+
+For programs fetched by id: whether the program has no upgrade key, is
+upgradeable by a single key, or is upgradeable by a derived address (a
+multisig vault or governance). An exposed program with no upgrade key cannot be
+fixed by its team; a fix means a new deployment that users move to, or, for
+programs maintained by the core developers, a network upgrade.
+
+### Embedded addresses
+
+Every 32-byte address the code stores or compares, with:
+
+- whether it is a point on the Ed25519 curve (a private key can exist) or not
+  (a derived address nobody can sign for),
+- how the program uses it: **compared** (checked against an account, the shape
+  of an authority check) or **stored** (written out, as for a payment
+  destination or a call argument),
+- with `--resolve-keys`, what it is on chain: a wallet, a program or a data
+  account. Only a wallet becomes a finding.
 
 ## How it works
 
-Static analysis of the sBPF ELF, in five passes:
+Static analysis of the sBPF ELF:
 
 1. **Syscalls.** Imported by name through the dynamic symbol table, or called
    directly by their Murmur3 hash. Call sites are counted from relocations.
-2. **Precompiles and proof programs.** Their 32-byte addresses, found either as
-   raw bytes or assembled in code from four 64-bit immediates.
+2. **Precompiles and proof programs.** Their addresses as raw bytes, as base58
+   text, or assembled in code from four 64-bit immediates.
 3. **Curve parameters.** Group orders, generators and field moduli of
-   secp256k1, P-256, Ed25519, BN254 and BLS12-381, in either byte order.
+   secp256k1, P-256, Ed25519, BN254 and BLS12-381: as bytes in either order,
+   and as the 51- and 52-bit limbs curve libraries store them in.
 4. **Embedded addresses.** Every 32-byte value the code stores to, or compares
-   with, four consecutive 8-byte words. That is how compiled programs handle
-   addresses, so the results are real addresses with known byte order. Each is
-   tested for being a point on the Ed25519 curve: on-curve means a private key
-   can exist, off-curve means a derived address nobody can sign for. With
-   `--resolve-keys` an RPC lookup says whether each is a wallet, a program or
-   a data account.
-5. **Loader state** (RPC only). Upgradeable loader, loader v2 and loader v4
+   with, four consecutive 8-byte words. Text and numeric constants that
+   compilers load the same way are filtered out, as are two addresses spliced
+   together by a branching comparison.
+5. **Call graph.** Direct calls (relative and relocated) from the entrypoint;
+   function pointers in code and in data (vtables) as the roots of indirect
+   calls. Each signal takes the reachability of the function that contains it.
+6. **References** to the other programs in the scan.
+7. **Loader state** (RPC only). Upgradeable loader, loader v2 and loader v4
    layouts, and the kind of upgrade authority.
 
 The parser is bounds-checked and is tested against thousands of corrupted
@@ -103,7 +170,8 @@ binaries; malformed input produces an error, not a crash.
 
 ## Results on real binaries
 
-`examples/fixtures-report.md` is the report over 23 real program binaries:
+`examples/fixtures-report.md` is the report over 23 real program binaries
+fetched from their projects' public repositories:
 
 | Program | Rating | Why |
 |---|---|---|
@@ -113,39 +181,45 @@ binaries; malformed input produces an error, not a crash.
 | Token-2022 (two builds) | review | ZK ElGamal proof program |
 | SPL Token, p-token, Associated Token, Memo, Stake, Address Lookup Table, Token Metadata, Phoenix, OpenBook, Serum, Orca Whirlpool, Meteora DLMM and others (18) | none detected | — |
 
+It has also been run against 42 programs on mainnet. Across those, the call
+graph accounts for every one of 29,697 functions: none is left without a path,
+which is what a linker that drops unused functions should produce and is the
+check that the graph is not missing edges.
+
 ## Limits
 
 Read these before quoting a result.
 
-- **Presence, not use.** A signal shows the cryptography is in the binary. It
-  does not show what the program does with it or how much value depends on it.
+- **Presence and reachability, not purpose.** A signal shows the cryptography
+  is in the binary and that the entrypoint can reach it. It does not show what
+  the program uses it for or how much value depends on it.
+- **Reachability is evidence, not proof.** Function boundaries are inferred
+  from call targets, and any function whose address is taken counts as
+  reachable through an indirect call. Since linkers drop unreferenced
+  functions, almost everything in a deployed program is reachable; the result
+  mostly confirms that a signal is live and how deep it sits. "No path found"
+  means none was found.
 - **No finding is not a proof of safety.** A program can verify signatures in
-  ways this does not see: a curve library whose constants are stored in 51-bit
-  limbs (curve25519-dalek does this), an address held in account data rather
-  than in the binary, or a check delegated to another program by CPI.
-- **Embedded addresses stored only in the data section are not listed.** Only
-  addresses the code stores or compares word by word are recovered.
-- **One live run so far.** A first mainnet scan (5 December 2026) fetched and
-  scanned 39 of 40 listed programs; the one failure was a mistyped id, since
-  fixed. Loader v4 has not been met on mainnet yet and is tested only against
-  canned responses.
-- **Tested only on synthetic programs:** the Ed25519 and secp256r1 precompiles
-  and the SBPFv2 instruction encoding. No program scanned so far uses them.
-- **Embedded addresses are a best effort.** Text and numeric constants that
-  compilers load the same way are filtered out, and so are two addresses
-  spliced together by a branching comparison. On the binaries tested every
-  remaining result is a real address, but `--resolve-keys` is still the check
-  that counts: only an address that resolves to a wallet becomes a finding.
+  ways this does not see: a hand-written curve implementation, or an address
+  held in account data rather than in the binary.
+- **Inherited exposure is a reference, not a dependency analysis.** A program
+  that contains another program's address may call it for something unrelated
+  to what makes that program exposed.
+- **Embedded addresses are a best effort.** On the binaries tested every
+  result is a real address, but `--resolve-keys` is the check that counts.
+  Addresses stored only in the data section are not listed.
+- **"Compared" is the shape of an authority check, not a confirmed one.** The
+  scan does not follow whether the compared account must sign.
 - **"No upgrade key" is not "can never change".** Core programs such as SPL
   Token have no upgrade authority but are still replaced through network
   upgrades.
-- **Delegated checks are invisible.** A program that hands verification to a
-  sibling program by CPI comes back clean. The Wormhole token bridge, which
-  relies on the core bridge, is an example.
+- **Tested only on synthetic programs:** the Ed25519 and secp256r1
+  precompiles, the BLS12-381 syscalls, limb-encoded curve constants, the
+  SBPFv2 instruction encoding and loader v4. No real program scanned so far
+  uses them.
 - **`programs.json` is a hand-picked list, not a usage ranking.** Its ids
-  resolved to programs in the first run, apart from three Circle ids added
-  afterwards from Circle's documentation. The names beside the others were
-  not checked against an independent source.
+  resolve to programs on mainnet; the names beside them were not checked
+  against an independent source.
 
 ## Development
 
@@ -153,6 +227,7 @@ Read these before quoting a result.
 ./scripts/fetch-fixtures.sh   # real binaries, pinned commits, checksummed
 cargo test
 cargo run --example addresses -- fixtures-real/phoenix_dex.so
+cargo run --example trace -- fixtures-real/pyth_solana_receiver.so sol_secp256k1_recover
 ```
 
 Tests on synthetic programs always run. Tests on real binaries are skipped

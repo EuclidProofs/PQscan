@@ -25,7 +25,28 @@ pub struct Elf<'a> {
     pub sections: Vec<Section<'a>>,
     pub machine: u16,
     pub flags: u32,
+    /// Virtual address of the entrypoint.
+    pub entry: u64,
+    /// The file's real content: everything up to the end of the last section
+    /// or header. Program accounts are padded with zeros far past it.
+    pub content: &'a [u8],
 }
+
+/// A symbol table entry.
+#[derive(Clone, Debug)]
+pub struct Sym {
+    pub name: String,
+    /// Section index; 0 means undefined (imported).
+    pub shndx: u16,
+    pub value: u64,
+    /// True for a function symbol.
+    pub is_func: bool,
+}
+
+/// Relocation that stores the address of something inside the binary.
+pub const R_BPF_64_RELATIVE: u32 = 8;
+/// Relocation that stores a symbol's 64-bit address.
+pub const R_BPF_64_64: u32 = 1;
 
 /// One 8-byte sBPF instruction slot.
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +93,7 @@ impl<'a> Elf<'a> {
             return Err("not a little-endian ELF".into());
         }
         let machine = rd_u16(bytes, 0x12).ok_or("truncated header")?;
+        let entry = rd_u64(bytes, 0x18).ok_or("truncated header")?;
         let shoff = rd_u64(bytes, 0x28).ok_or("truncated header")? as usize;
         let flags = rd_u32(bytes, 0x30).ok_or("truncated header")?;
         let shentsize = rd_u16(bytes, 0x3A).ok_or("truncated header")? as usize;
@@ -105,6 +127,14 @@ impl<'a> Elf<'a> {
             .and_then(|s| bytes.get(s.4..s.4.checked_add(s.5)?))
             .unwrap_or(&[]);
 
+        let mut extent = 64usize.max(shoff.saturating_add(raw.len() * shentsize.max(64)));
+        for s in &raw {
+            if s.1 != SHT_NOBITS {
+                extent = extent.max(s.4.saturating_add(s.5));
+            }
+        }
+        // A file without a usable section table is searched whole.
+        let content = if raw.is_empty() { bytes } else { &bytes[..extent.min(bytes.len())] };
         let mut sections = Vec::with_capacity(raw.len());
         for (name, ty, fl, addr, off, size, link) in raw {
             let data: &[u8] = if ty == SHT_NOBITS {
@@ -122,7 +152,7 @@ impl<'a> Elf<'a> {
                 data,
             });
         }
-        Ok(Elf { bytes, sections, machine, flags })
+        Ok(Elf { bytes, sections, machine, flags, entry, content })
     }
 
     pub fn section(&self, name: &str) -> Option<&Section<'a>> {
@@ -143,6 +173,44 @@ impl<'a> Elf<'a> {
             .chunks_exact(24)
             .map(|e| cstr(strtab, u32::from_le_bytes(e[0..4].try_into().unwrap()) as usize))
             .collect()
+    }
+
+    fn symbols_in(&self, table: &str, fallback_strtab: &str) -> Vec<Sym> {
+        let Some(sym) = self.section(table) else { return vec![] };
+        let strtab: &[u8] = self
+            .sections
+            .get(sym.link as usize)
+            .filter(|s| !s.data.is_empty())
+            .or_else(|| self.section(fallback_strtab))
+            .map(|s| s.data)
+            .unwrap_or(&[]);
+        sym.data
+            .chunks_exact(24)
+            .map(|e| Sym {
+                name: cstr(strtab, u32::from_le_bytes(e[0..4].try_into().unwrap()) as usize),
+                is_func: e[4] & 0x0f == 2,
+                shndx: u16::from_le_bytes(e[6..8].try_into().unwrap()),
+                value: u64::from_le_bytes(e[8..16].try_into().unwrap()),
+            })
+            .collect()
+    }
+
+    /// Dynamic symbols, by symbol index (the table relocations refer to).
+    pub fn dyn_syms(&self) -> Vec<Sym> {
+        self.symbols_in(".dynsym", ".dynstr")
+    }
+
+    /// The full symbol table, when the binary was not stripped.
+    pub fn static_syms(&self) -> Vec<Sym> {
+        self.symbols_in(".symtab", ".strtab")
+    }
+
+    /// The section that holds a virtual address, and the offset into its data.
+    pub fn locate(&self, vaddr: u64) -> Option<(&Section<'a>, usize)> {
+        self.sections.iter().find_map(|s| {
+            let off = vaddr.checked_sub(s.addr)? as usize;
+            (s.addr != 0 && off < s.data.len()).then_some((s, off))
+        })
     }
 
     /// (file offset or address, type, symbol index) for every dynamic relocation.

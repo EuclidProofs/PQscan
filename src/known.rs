@@ -74,6 +74,12 @@ pub struct Syscall {
     pub meaning: &'static str,
 }
 
+/// Checked against the syscalls registered in the validator source
+/// (anza-xyz/agave `syscalls/src/lib.rs`, commit 1e809a7, 3 December 2026).
+/// Every curve-related syscall it registers is listed here; the hash and
+/// memory syscalls are not, since Shor's algorithm does not break them.
+/// The same source registers exactly three precompiles: Ed25519, secp256k1
+/// and secp256r1. It has no post-quantum signature syscall yet.
 pub const SYSCALLS: &[Syscall] = &[
     Syscall {
         name: "sol_secp256k1_recover",
@@ -94,16 +100,22 @@ pub const SYSCALLS: &[Syscall] = &[
         meaning: "BN254 point compression (pairing-based proof verification)",
     },
     Syscall {
+        name: "sol_curve_pairing_map",
+        severity: Severity::Exposed,
+        label: Label::ForgeableProof,
+        meaning: "BLS12-381 pairing (BLS signature or pairing-based proof verification)",
+    },
+    Syscall {
         name: "sol_curve_validate_point",
         severity: Severity::Review,
         label: Label::Review,
-        meaning: "curve25519 point validation (discrete-log cryptography)",
+        meaning: "curve25519 or BLS12-381 point validation (discrete-log cryptography)",
     },
     Syscall {
         name: "sol_curve_group_op",
         severity: Severity::Review,
         label: Label::Review,
-        meaning: "curve25519 group operations (discrete-log cryptography)",
+        meaning: "curve25519 or BLS12-381 group operations (discrete-log cryptography)",
     },
     Syscall {
         name: "sol_curve_multiscalar_mul",
@@ -112,10 +124,10 @@ pub const SYSCALLS: &[Syscall] = &[
         meaning: "curve25519 multiscalar multiplication (discrete-log cryptography)",
     },
     Syscall {
-        name: "sol_curve_pairing_map",
+        name: "sol_curve_decompress",
         severity: Severity::Review,
         label: Label::Review,
-        meaning: "pairing map (pairing-based cryptography)",
+        meaning: "BLS12-381 point decompression (pairing-based cryptography)",
     },
     Syscall {
         name: "sol_big_mod_exp",
