@@ -99,7 +99,7 @@ pub struct Report {
     pub rating: Rating,
     pub findings: Vec<Finding>,
     pub embedded_keys: Vec<EmbeddedKey>,
-    /// `upgradeable`, `immutable (loader v2)`, `local file`, ...
+    /// `upgradeable loader`, `loader v2`, `loader v4`, `local file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

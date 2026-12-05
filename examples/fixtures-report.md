@@ -1,6 +1,6 @@
 # pqscan report
 
-Scanned with pqscan 0.2.0 (Euclid Research).
+Scanned with pqscan 0.2.1 (Euclid Research).
 
 What each program relies on that the network's post-quantum migration does not replace. This is static analysis of the deployed binary: a signal shows that the cryptography is present, not how the program uses it.
 
@@ -10,7 +10,7 @@ What each program relies on that the network's post-quantum migration does not r
 |---|---|
 | Exposed | 3 |
 | Review | 2 |
-| None detected | 16 |
+| None detected | 18 |
 
 ## Programs
 
@@ -27,8 +27,10 @@ What each program relies on that the network's post-quantum migration does not r
 | dflow_test_program | none detected | — | local file | — |
 | memo | none detected | — | local file | — |
 | memo_v1 | none detected | — | local file | — |
+| meteora_dlmm | none detected | — | local file | — |
 | mpl_token_metadata | none detected | — | local file | — |
 | openbook_v2 | none detected | — | local file | — |
+| orca_whirlpool | none detected | — | local file | — |
 | p_token_mollusk | none detected | — | local file | — |
 | phoenix_dex | none detected | — | local file | — |
 | pinocchio_token_program | none detected | — | local file | — |
@@ -173,6 +175,25 @@ No curve cryptography detected. The program relies only on transaction signature
 
 No curve cryptography detected. The program relies only on transaction signatures, which the network migration covers.
 
+### meteora_dlmm
+
+- Rating: **none detected**
+- Control: local file
+- Binary size: 2067376 bytes
+
+| Severity | What breaks | Finding |
+|---|---|---|
+| info | info | Reference to the instructions sysvar (built from immediates in code 3 times): instruction introspection, the usual way to read a precompile's result. |
+| info | info | 8 addresses stored or compared in code, other than well-known programs: 5 on the Ed25519 curve (a private key can exist), 3 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
+
+Embedded addresses that are valid keys:
+
+- `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`
+- `MFGQxwAmB91SwuYX36okv2Qmdc9aMuHTwWGUrp4AtB1`
+- `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`
+- `5unTfT2kssBuNvHPY6LbJfJpLqEcdMxGYLWHwShaeTLi`
+- `DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX`
+
 ### mpl_token_metadata
 
 - Rating: **none detected**
@@ -202,19 +223,28 @@ Embedded addresses that are valid keys:
 
 - `opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb`
 
+### orca_whirlpool
+
+- Rating: **none detected**
+- Control: local file
+- Binary size: 1719448 bytes
+
+| Severity | What breaks | Finding |
+|---|---|---|
+| info | info | 2 addresses stored or compared in code, other than well-known programs: 2 on the Ed25519 curve (a private key can exist), 0 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
+
+Embedded addresses that are valid keys:
+
+- `iwhrLHdsgrvmnwU8GF2FSmyabSMjfHwFGJAX2ufJ3ZN`
+- `3axbTs2z5GBy6usVbNVoqEgZMng3vZvMnAoX29BFfwhr`
+
 ### p_token_mollusk
 
 - Rating: **none detected**
 - Control: local file
 - Binary size: 108600 bytes
 
-| Severity | What breaks | Finding |
-|---|---|---|
-| info | info | 1 address stored or compared in code, other than well-known programs: 1 on the Ed25519 curve (a private key can exist), 0 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
-
-Embedded addresses that are valid keys:
-
-- `TokenzQdBNtzAXjFuVEToAhzZc6tizKETXWxNgKsn6c`
+No curve cryptography detected. The program relies only on transaction signatures, which the network migration covers.
 
 ### phoenix_dex
 
@@ -236,13 +266,7 @@ Embedded addresses that are valid keys:
 - Control: local file
 - Binary size: 100312 bytes
 
-| Severity | What breaks | Finding |
-|---|---|---|
-| info | info | 1 address stored or compared in code, other than well-known programs: 1 on the Ed25519 curve (a private key can exist), 0 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
-
-Embedded addresses that are valid keys:
-
-- `TokenzQdBNtzAXjFuVEToAhzZc6tizKETXWxNgKsn6c`
+No curve cryptography detected. The program relies only on transaction signatures, which the network migration covers.
 
 ### serum_dex
 

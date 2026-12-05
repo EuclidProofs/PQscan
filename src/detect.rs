@@ -23,6 +23,9 @@ const OP_STXDW: u8 = 0x7b;
 const OP_LDXDW: u8 = 0x79;
 const OP_JEQ_REG: u8 = 0x1d;
 const OP_JNE_REG: u8 = 0x5d;
+const OP_XOR64_REG: u8 = 0xaf;
+/// How far back to look for the memory word a compared register came from.
+const COMPARE_LOOKBACK: usize = 6;
 
 /// How far apart (in instruction slots) the four 8-byte halves of one
 /// address may be and still count as one address.
@@ -175,28 +178,46 @@ fn use_of(code: &Code, imm: &Imm) -> Option<Slot8> {
     if after.opcode == OP_STXDW && after.src == imm.reg {
         return Some(Slot8 { compare: false, base: after.dst, off: after.off });
     }
-    // Compare: `ldxdw rY, [base+off]`, `lddw rX, c`, `jne rY, rX` in either order.
+    // Compare: the immediate meets a register that holds a memory word, in a
+    // conditional jump (`jne rY, rX`) or an `xor` (how a branch-free 32-byte
+    // comparison is compiled). The register holds `[base+off]` if it was just
+    // loaded from there or just stored there.
     for j in imm.slot + 2..=imm.slot + 3 {
-        let jmp = at(j);
-        if jmp.opcode != OP_JNE_REG && jmp.opcode != OP_JEQ_REG {
+        let op = at(j);
+        if op.opcode != OP_JNE_REG && op.opcode != OP_JEQ_REG && op.opcode != OP_XOR64_REG {
             continue;
         }
-        let other = if jmp.dst == imm.reg {
-            jmp.src
-        } else if jmp.src == imm.reg {
-            jmp.dst
+        let other = if op.dst == imm.reg {
+            op.src
+        } else if op.src == imm.reg {
+            op.dst
         } else {
             continue;
         };
-        let lo = imm.slot.saturating_sub(3);
+        if other == imm.reg {
+            continue;
+        }
+        let lo = imm.slot.saturating_sub(COMPARE_LOOKBACK);
         for k in (lo..j).rev() {
-            let ld = at(k);
-            if ld.opcode == OP_LDXDW && ld.dst == other {
-                return Some(Slot8 { compare: true, base: ld.src, off: ld.off });
+            let ins = at(k);
+            if ins.opcode == OP_LDXDW && ins.dst == other {
+                return Some(Slot8 { compare: true, base: ins.src, off: ins.off });
+            }
+            if ins.opcode == OP_STXDW && ins.src == other {
+                return Some(Slot8 { compare: true, base: ins.dst, off: ins.off });
             }
         }
     }
     None
+}
+
+/// True for 32 bytes that are plainly not an address: text that the compiler
+/// loads eight characters at a time, or numeric constants. A real address is
+/// 32 effectively random bytes, so either pattern is vanishingly unlikely.
+fn looks_like_data(b: &[u8; 32]) -> bool {
+    let printable = b.iter().filter(|c| (0x20..0x7f).contains(*c)).count();
+    let flat = b.iter().filter(|c| **c == 0 || **c == 0xff).count();
+    printable >= 24 || flat >= 6
 }
 
 /// 32-byte constants that code writes to, or compares with, four consecutive
@@ -207,6 +228,8 @@ fn embedded_keys(code: &Code) -> Vec<[u8; 32]> {
         code.imms.iter().filter(|i| i.wide).filter_map(|i| use_of(code, i).map(|u| (i, u))).collect();
     let mut out: Vec<[u8; 32]> = Vec::new();
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    // Index just past the last accepted group.
+    let mut consumed = 0;
     let mut i = 0;
     while i + 4 <= used.len() {
         let g = &used[i..i + 4];
@@ -216,15 +239,27 @@ fn embedded_keys(code: &Code) -> Vec<[u8; 32]> {
         let mut parts: Vec<(i16, u64)> = g.iter().map(|(im, u)| (u.off, im.value)).collect();
         parts.sort();
         let consecutive = parts.windows(2).all(|w| w[1].0 as i32 - w[0].0 as i32 == 8);
-        if together && same && consecutive {
+        // When code checks one value against two addresses, their words are
+        // interleaved: A0 B0 A1 A2 A3. Skipping A0 would splice B0 onto A's
+        // tail. A leftover neighbour aimed at the same four words gives it away.
+        let spliced = i > consumed && {
+            let (prev, pu) = (used[i - 1].0, used[i - 1].1);
+            g[0].0.slot - prev.slot <= KEY_GAP
+                && pu.compare == kind.compare
+                && pu.base == kind.base
+                && pu.off >= parts[0].0
+                && pu.off <= parts[3].0
+        };
+        if together && same && consecutive && !spliced {
             let mut b = [0u8; 32];
             for (n, (_, v)) in parts.iter().enumerate() {
                 b[n * 8..n * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            if seen.insert(b) && out.len() < MAX_KEYS {
+            if !looks_like_data(&b) && seen.insert(b) && out.len() < MAX_KEYS {
                 out.push(b);
             }
             i += 4;
+            consumed = i;
         } else {
             i += 1;
         }

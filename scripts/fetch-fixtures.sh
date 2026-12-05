@@ -53,6 +53,12 @@ fetch LiteSVM/litesvm $LITESVM $E/core_bpf_stake-5.0.0.so core_bpf_stake_5_0_0.s
 fetch LiteSVM/litesvm $LITESVM $E/address_lookup_table.so address_lookup_table.so
 fetch LiteSVM/litesvm $LITESVM crates/litesvm/test_programs/DF1ow3DqMj3HvTj8i8J9yM2hE9hCrLLXpdbaKZu4ZPnz.so dflow_test_program.so
 
+ORCA=cc683ec92acb5e7606caa3d8e514d9383e9c7c11
+fetch orca-so/whirlpools $ORCA legacy-sdk/whirlpool/tests/external_program/whirlpool_immutable.so orca_whirlpool.so
+
+METEORA=1532e540db41ac405dbf4c5bb2ddfceaa1f98ff1
+fetch MeteoraAg/dlmm-sdk $METEORA commons/tests/artifacts/lb_clmm_prod.so meteora_dlmm.so
+
 # macOS ships shasum, Linux ships sha256sum.
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$dest" && sha256sum -c ../fixtures.sha256)

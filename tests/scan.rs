@@ -232,6 +232,75 @@ fn wide_constants_that_are_not_an_address_are_ignored() {
 }
 
 #[test]
+fn checking_one_value_against_two_addresses_does_not_splice_them() {
+    // if key == A { .. } else if key == B { .. } compiles to A0 B0 A1 A2 A3:
+    // the first word of each, then the rest of A. B0 + A1..A3 is not an address.
+    let (a, b) = (words(&key(ON_CURVE)), words(&key(OFF_CURVE)));
+    let cmp = |off: i16, v: u64| {
+        let mut c = ldxdw(2, 6, off);
+        c.extend(lddw(3, v));
+        c.extend(jne_reg(2, 3, 20));
+        c
+    };
+    let mut p = Program::new();
+    p.code(cmp(0, a[0])).code(cmp(0, b[0])).code(cmp(8, a[1])).code(cmp(16, a[2])).code(cmp(24, a[3]));
+    let r = scan(&p);
+    assert!(r.embedded_keys.is_empty(), "{:?}", r.embedded_keys);
+}
+
+#[test]
+fn two_addresses_checked_one_after_the_other_are_both_found() {
+    let mut p = Program::new();
+    p.code(compare_key(&key(ON_CURVE))).code(compare_key(&key(OFF_CURVE)));
+    let r = scan(&p);
+    let found: Vec<&str> = r.embedded_keys.iter().map(|k| k.address.as_str()).collect();
+    assert_eq!(found, [ON_CURVE, OFF_CURVE]);
+}
+
+#[test]
+fn text_and_numeric_constants_are_not_addresses() {
+    let mut text = [0u8; 32];
+    text.copy_from_slice(b"reward_emissions_super_authority");
+    let mut numbers = [0u8; 32];
+    numbers[7] = 0x80;
+    numbers[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    numbers[16..24].copy_from_slice(&0x0000_0001_0000_0000u64.to_le_bytes());
+    numbers[24..32].copy_from_slice(&0x1234_5678_0000_0000u64.to_le_bytes());
+    let mut p = Program::new();
+    p.code(store_key(&text, [0, 1, 2, 3])).code(store_key(&numbers, [0, 1, 2, 3]));
+    assert!(scan(&p).embedded_keys.is_empty());
+}
+
+#[test]
+fn key_compared_after_being_copied_to_the_stack_is_reported() {
+    // ldxdw r1,[r6+0]; stxdw [r10-64],r1; lddw r2,c; jeq r1,r2 ... : the
+    // compared register is identified by where it was just stored.
+    let w = words(&key(ON_CURVE));
+    let mut p = Program::new();
+    for (i, v) in w.iter().enumerate() {
+        p.code(ldxdw(1, 6, 100 + 40 * i as i16)); // source offsets tell nothing
+        p.code(stxdw(10, -64 + 8 * i as i16, 1));
+        p.code(lddw(2, *v));
+        p.code(ins(0x1d, 1, 2, 4, 0));
+    }
+    let r = scan(&p);
+    assert_eq!(r.embedded_keys.len(), 1, "{:?}", r.embedded_keys);
+    assert_eq!(r.embedded_keys[0].address, ON_CURVE);
+}
+
+#[test]
+fn branch_free_comparison_with_xor_is_reported() {
+    let w = words(&key(ON_CURVE));
+    let mut p = Program::new();
+    for (i, v) in w.iter().enumerate() {
+        p.code(ldxdw(2, 6, 8 * i as i16)).code(lddw(3, *v)).code(ins(0xaf, 2, 3, 0, 0));
+    }
+    let r = scan(&p);
+    assert_eq!(r.embedded_keys.len(), 1, "{:?}", r.embedded_keys);
+    assert_eq!(r.embedded_keys[0].address, ON_CURVE);
+}
+
+#[test]
 fn worst_signal_sets_the_rating_and_labels_are_ordered() {
     let mut p = Program::new();
     p.call_import("sol_curve_group_op").call_import("sol_alt_bn128_group_op");
@@ -294,7 +363,8 @@ fn reports_render_in_all_three_formats() {
     assert!(md.contains("| Exposed | 1 |"));
     assert!(md.contains("| None detected | 1 |"));
     assert!(md.contains("| Could not scan | 1 |"));
-    assert!(md.contains("exposed and immutable"));
+    assert!(md.contains("exposed with no upgrade key"));
+    assert!(md.contains("| no upgrade key |"));
     assert!(md.contains("bridge, \"v2\" \\| main"), "pipes in names must be escaped");
 
     let json: serde_json::Value = serde_json::from_str(&pqscan::report::json(&all, "meta line")).unwrap();

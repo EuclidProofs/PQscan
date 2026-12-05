@@ -128,3 +128,44 @@ fn corrupted_real_binary_never_panics() {
         let _ = analyze_elf(&b, "fuzz", None);
     }
 }
+
+/// Addresses the scanner reports for a binary, well-known ones excluded.
+fn unknown_addresses(file: &str) -> Option<Vec<String>> {
+    let r = analyze_elf(&load(file)?, file, None);
+    let mut a: Vec<String> = r.embedded_keys.into_iter().map(|k| k.address).collect();
+    a.sort();
+    Some(a)
+}
+
+#[test]
+fn orca_whirlpool_yields_only_real_addresses() {
+    // This binary used to produce seven false candidates: program strings
+    // loaded eight characters at a time ("reward_emissions_super_authority")
+    // and the Token and Token-2022 ids spliced together.
+    let Some(found) = unknown_addresses("orca_whirlpool.so") else { return };
+    assert_eq!(
+        found,
+        ["3axbTs2z5GBy6usVbNVoqEgZMng3vZvMnAoX29BFfwhr", "iwhrLHdsgrvmnwU8GF2FSmyabSMjfHwFGJAX2ufJ3ZN"]
+    );
+}
+
+#[test]
+fn meteora_dlmm_addresses_include_the_mints_it_compares_against() {
+    let Some(found) = unknown_addresses("meteora_dlmm.so") else { return };
+    // USDC mint: compared after being copied to the stack.
+    assert!(found.contains(&"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string()), "{found:?}");
+    assert!(found.contains(&"5unTfT2kssBuNvHPY6LbJfJpLqEcdMxGYLWHwShaeTLi".to_string()), "{found:?}");
+    for a in &found {
+        let bytes = pqscan::known::decode_b58(a).unwrap();
+        let printable = bytes.iter().filter(|c| (0x20..0x7f).contains(*c)).count();
+        assert!(printable < 24, "{a} is text, not an address");
+    }
+}
+
+#[test]
+fn token_2022_no_longer_reports_a_spliced_token_id() {
+    for name in ["spl_token_2022_11_0_0.so", "token_2022_mollusk.so"] {
+        let Some(found) = unknown_addresses(name) else { return };
+        assert!(!found.iter().any(|a| a.starts_with("TokenzQdBNt")), "{name}: {found:?}");
+    }
+}

@@ -25,8 +25,8 @@ $ echo $?
 cargo install --path .
 ```
 
-One static binary, no runtime dependencies. Scanning 21 real programs (7 MB of
-bytecode) takes about 0.2 seconds.
+One static binary, no runtime dependencies. Scanning 23 real programs (11 MB of
+bytecode) takes about 0.3 seconds.
 
 ## Use
 
@@ -72,10 +72,11 @@ The three "what breaks" labels:
 - **Broken privacy.** Data encrypted under the curve can be decrypted. This one
   is live today: ciphertext recorded now can be decrypted later.
 
-For programs fetched by id it also reports **control**: whether the program is
-immutable, upgradeable by a single key, or upgradeable by a derived address
-(a multisig vault or governance). An exposed program that is immutable cannot
-be fixed in place; its users have to move to a new deployment.
+For programs fetched by id it also reports **control**: whether the program has
+no upgrade key, is upgradeable by a single key, or is upgradeable by a derived
+address (a multisig vault or governance). An exposed program with no upgrade
+key cannot be fixed by its team; a fix means a new deployment that users move
+to, or, for programs maintained by the core developers, a network upgrade.
 
 ## How it works
 
@@ -102,7 +103,7 @@ binaries; malformed input produces an error, not a crash.
 
 ## Results on real binaries
 
-`examples/fixtures-report.md` is the report over 21 real program binaries:
+`examples/fixtures-report.md` is the report over 23 real program binaries:
 
 | Program | Rating | Why |
 |---|---|---|
@@ -110,7 +111,7 @@ binaries; malformed input produces an error, not a crash.
 | Wormhole verify-VAA shim | exposed | `sol_secp256k1_recover` |
 | Pyth Solana receiver | exposed | `sol_secp256k1_recover` |
 | Token-2022 (two builds) | review | ZK ElGamal proof program |
-| SPL Token, p-token, Associated Token, Memo, Stake, Address Lookup Table, Token Metadata, Phoenix, OpenBook, Serum and others (16) | none detected | — |
+| SPL Token, p-token, Associated Token, Memo, Stake, Address Lookup Table, Token Metadata, Phoenix, OpenBook, Serum, Orca Whirlpool, Meteora DLMM and others (18) | none detected | — |
 
 ## Limits
 
@@ -130,12 +131,14 @@ Read these before quoting a result.
   canned responses.
 - **Tested only on synthetic programs:** the Ed25519 and secp256r1 precompiles
   and the SBPFv2 instruction encoding. No program scanned so far uses them.
-- **Embedded addresses can include false candidates.** Without `--resolve-keys`
-  a few listed addresses are misassembled fragments rather than real ones. The
-  RPC lookup marks them `not found`, and only an address that resolves to a
-  wallet becomes a finding.
-- **"Immutable" means no upgrade key.** Core programs such as SPL Token have no
-  upgrade authority but are still replaced through network upgrades.
+- **Embedded addresses are a best effort.** Text and numeric constants that
+  compilers load the same way are filtered out, and so are two addresses
+  spliced together by a branching comparison. On the binaries tested every
+  remaining result is a real address, but `--resolve-keys` is still the check
+  that counts: only an address that resolves to a wallet becomes a finding.
+- **"No upgrade key" is not "can never change".** Core programs such as SPL
+  Token have no upgrade authority but are still replaced through network
+  upgrades.
 - **Delegated checks are invisible.** A program that hands verification to a
   sibling program by CPI comes back clean. The Wormhole token bridge, which
   relies on the core bridge, is an example.

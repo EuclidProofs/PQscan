@@ -9,7 +9,7 @@ fn cell(s: &str) -> String {
 fn control(r: &Report) -> String {
     match (r.upgradeable, r.authority_kind.as_deref(), r.loader.as_deref()) {
         (Some(true), Some(kind), _) => format!("upgradeable, {kind}"),
-        (Some(false), _, _) => "immutable".into(),
+        (Some(false), _, _) => "no upgrade key".into(),
         (_, _, Some(l)) => l.to_string(),
         _ => "unknown".into(),
     }
@@ -61,7 +61,7 @@ pub fn markdown(reports: &[Report], meta: &str) -> String {
         sorted.iter().filter(|r| r.rating == Rating::Exposed && r.upgradeable == Some(false)).collect();
     if !stuck.is_empty() {
         o.push_str(&format!(
-            "\n**{} exposed and immutable:** {}. These cannot be fixed in place; users would have to move to a new deployment.\n",
+            "\n**{} exposed with no upgrade key:** {}. Their teams cannot fix these in place. A fix means a new deployment that users move to, or, for programs maintained by the core developers, a network upgrade.\n",
             stuck.len(),
             stuck.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")
         ));
