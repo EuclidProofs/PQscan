@@ -38,7 +38,7 @@ const COMPARE_LOOKBACK: usize = 6;
 /// be generous.
 const ADDR_WINDOW: usize = 256;
 /// Window for the limbs of one curve constant loaded as immediates.
-const LIMB_WINDOW: usize = 96;
+const LIMB_WINDOW: usize = 256;
 /// Largest gap between consecutive 64-bit immediates of one embedded key.
 const KEY_GAP: usize = 8;
 /// Largest span of one compared key when a branch separates its words.
@@ -389,6 +389,14 @@ fn limbs(be: &[u8; 32], bits: u32) -> Vec<u64> {
     (0..5).map(|l| (0..bits).fold(0u64, |acc, b| acc | (bit(l * bits + b) << b))).collect()
 }
 
+/// True for a limb that could not be mistaken for an ordinary number: wider
+/// than 32 bits, with at most one 0x00 or 0xff among its low six bytes. Two
+/// such values near each other identify a curve constant on their own.
+fn distinctive(limb: u64) -> bool {
+    let flat = limb.to_le_bytes()[..6].iter().filter(|b| **b == 0 || **b == 0xff).count();
+    limb >> 32 != 0 && flat <= 1
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -583,13 +591,24 @@ pub fn analyze_elf_with(bytes: &[u8], name: &str, program_id: Option<&str>, opts
         let mut slots: Vec<usize> = hits.iter().flat_map(|o| xrefs(*o)).collect();
         let mut count = hits.len();
         let mut form = "";
-        for bits in [51u32, 52] {
-            let l = limbs(&be, bits);
+        for bits in [51u32, 52, 64] {
+            let l = if bits == 64 { chunks_le(&le).to_vec() } else { limbs(&be, bits) };
+            // As consecutive words in data. For 64-bit limbs that is the
+            // little-endian byte string, already counted above.
             let raw: Vec<u8> = l.iter().flat_map(|w| w.to_le_bytes()).collect();
-            let in_data = find_all(elf.content, &raw);
-            let in_code = loaded_together(&l, &index, LIMB_WINDOW);
+            let in_data = if bits == 64 { vec![] } else { find_all(elf.content, &raw) };
+            // As immediates in code. A compiler folds the small limbs into
+            // other instructions, so only the distinctive ones are required.
+            let marks: Vec<u64> = l.iter().copied().filter(|w| distinctive(*w)).collect();
+            let in_code = if marks.len() >= 2 { loaded_together(&marks, &index, LIMB_WINDOW) } else { vec![] };
             if !in_data.is_empty() || !in_code.is_empty() {
-                form = if bits == 51 { " in 51-bit limbs" } else { " in 52-bit limbs" };
+                if form.is_empty() && hits.is_empty() {
+                    form = match bits {
+                        51 => " in 51-bit limbs",
+                        52 => " in 52-bit limbs",
+                        _ => " in 64-bit limbs",
+                    };
+                }
                 count += in_data.len() + in_code.len();
                 slots.extend(in_data.iter().flat_map(|o| xrefs(*o)));
                 slots.extend(in_code);

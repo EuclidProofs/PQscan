@@ -33,6 +33,11 @@ fn scan(format: &str, flags: u32, file: &str) -> Option<Report> {
     for f in &r.findings {
         eprintln!("{format}/{file}: {:?} {} x{} {:?} | {}", f.severity, f.signal, f.count, f.reach, f.detail);
     }
+    for k in &r.embedded_keys {
+        let bytes = pqscan::known::decode_b58(&k.address).unwrap();
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        eprintln!("{format}/{file}: key {} {} on_curve={} {hex}", k.address, k.usage, k.on_curve);
+    }
     let g = r.graph.expect("call graph");
     assert_eq!(g.no_path, 0, "{format}/{file}: {g:?}");
     Some(r)

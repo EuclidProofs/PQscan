@@ -313,6 +313,30 @@ fn part_of_a_limb_constant_is_not_a_match() {
     assert_eq!(scan(&p).rating, Rating::NoneDetected);
 }
 
+#[test]
+fn a_curve_order_folded_into_code_is_found_by_its_distinctive_limbs() {
+    // How a compiler inlines arithmetic modulo the P-256 group order: the two
+    // random-looking 64-bit limbs are loaded as constants, far apart, and the
+    // other two (all ones, and 0xffffffff00000000) never appear as such.
+    let mut p = Program::new();
+    p.code(lddw(1, 0xf3b9_cac2_fc63_2551));
+    for _ in 0..150 {
+        p.code(ins(0xb7, 0, 0, 0, 0));
+    }
+    p.code(lddw(2, 0xbce6_faad_a717_9e84));
+    let r = scan(&p);
+    let f = finding(&r, "curve-constant:P-256 group order");
+    assert!(f.detail.contains("in 64-bit limbs"), "{}", f.detail);
+    assert_eq!(r.rating, Rating::Review);
+}
+
+#[test]
+fn one_distinctive_limb_is_not_a_curve_constant() {
+    let mut p = Program::new();
+    p.code(lddw(1, 0xf3b9_cac2_fc63_2551)).code(lddw(2, u64::MAX)).code(lddw(3, 0xffff_ffff_0000_0000));
+    assert_eq!(scan(&p).rating, Rating::NoneDetected);
+}
+
 /// A `call` to the secp256k1 recovery syscall by hash, with no relocation.
 fn recover_by_hash() -> Vec<u8> {
     call(murmur3_32(b"sol_secp256k1_recover", 0) as i32)
