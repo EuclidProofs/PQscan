@@ -232,12 +232,15 @@ fn use_of(code: &Code, imm: &Imm) -> Option<Slot8> {
 }
 
 /// True for 32 bytes that are plainly not an address: text that the compiler
-/// loads eight characters at a time, or numeric constants. A real address is
-/// 32 effectively random bytes, so either pattern is vanishingly unlikely.
+/// loads eight characters at a time, numeric constants, or the limbs of a
+/// field element from a curve library. A real address is 32 effectively
+/// random bytes, so each pattern is vanishingly unlikely.
 fn looks_like_data(b: &[u8; 32]) -> bool {
     let printable = b.iter().filter(|c| (0x20..0x7f).contains(*c)).count();
     let flat = b.iter().filter(|c| **c == 0 || **c == 0xff).count();
-    printable >= 24 || flat >= 6
+    // Four limbs of a field element: each 8-byte word has an empty top byte.
+    let limbs = b.as_chunks::<8>().0.iter().all(|w| w[7] == 0);
+    printable >= 24 || flat >= 6 || limbs
 }
 
 /// True for a value that is not a well-known address although every one of
@@ -600,7 +603,25 @@ pub fn analyze_elf_with(bytes: &[u8], name: &str, program_id: Option<&str>, opts
             // As immediates in code. A compiler folds the small limbs into
             // other instructions, so only the distinctive ones are required.
             let marks: Vec<u64> = l.iter().copied().filter(|w| distinctive(*w)).collect();
-            let in_code = if marks.len() >= 2 { loaded_together(&marks, &index, LIMB_WINDOW) } else { vec![] };
+            let mut in_code = if marks.len() >= 2 { loaded_together(&marks, &index, LIMB_WINDOW) } else { vec![] };
+            // Subtracting a constant is compiled as adding its negation, so a
+            // comparison against a curve order holds the limbs negated or
+            // inverted instead.
+            if bits == 64 && in_code.is_empty() && marks.len() >= 2 {
+                for flip in [|w: u64| w.wrapping_neg(), |w: u64| !w] {
+                    let mut flipped = marks.clone();
+                    flipped[0] = flip(flipped[0]);
+                    for other in [|w: u64| w.wrapping_neg(), |w: u64| !w] {
+                        let mut f = flipped.clone();
+                        for w in f.iter_mut().skip(1) {
+                            *w = other(*w);
+                        }
+                        in_code.extend(loaded_together(&f, &index, LIMB_WINDOW));
+                    }
+                }
+                in_code.sort_unstable();
+                in_code.dedup();
+            }
             if !in_data.is_empty() || !in_code.is_empty() {
                 if form.is_empty() && hits.is_empty() {
                     form = match bits {

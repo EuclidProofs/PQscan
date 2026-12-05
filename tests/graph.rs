@@ -331,6 +331,15 @@ fn a_curve_order_folded_into_code_is_found_by_its_distinctive_limbs() {
 }
 
 #[test]
+fn a_curve_order_that_is_only_subtracted_is_found_negated() {
+    // `x - n` is compiled as `x + (-n)`: the low limb negated, the next inverted.
+    let mut p = Program::new();
+    p.code(lddw(1, 0xf3b9_cac2_fc63_2551u64.wrapping_neg())).code(lddw(2, !0xbce6_faad_a717_9e84u64));
+    let r = scan(&p);
+    assert_eq!(finding(&r, "curve-constant:P-256 group order").reach, Some(Reach::Direct));
+}
+
+#[test]
 fn one_distinctive_limb_is_not_a_curve_constant() {
     let mut p = Program::new();
     p.code(lddw(1, 0xf3b9_cac2_fc63_2551)).code(lddw(2, u64::MAX)).code(lddw(3, 0xffff_ffff_0000_0000));

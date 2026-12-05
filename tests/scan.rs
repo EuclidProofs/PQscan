@@ -462,3 +462,18 @@ fn an_unchecked_program_format_is_called_out() {
     assert!(r.notes.iter().any(|n| n.contains("SBPF v2")), "{:?}", r.notes);
     assert_eq!(r.rating, Rating::Exposed);
 }
+
+#[test]
+fn a_field_element_stored_limb_by_limb_is_not_an_address() {
+    // The y coordinate of the secp256k1 generator as the k256 library writes
+    // it: five 52-bit limbs. The first four are consecutive 8-byte stores,
+    // which is also what storing an address looks like.
+    let limbs: [u64; 5] =
+        [0x0007_d08f_fb10_d4b8, 0x0004_8a68_5541_99c4, 0x000e_1108_a8fd_17b4, 0x000c_4655_da4f_bfc0, 0x0000_483a_da77_26a3];
+    let mut p = Program::new();
+    for (i, w) in limbs.into_iter().enumerate() {
+        p.code(lddw(1, w)).code(stxdw(10, -40 + 8 * i as i16, 1));
+    }
+    let r = scan(&p);
+    assert!(r.embedded_keys.is_empty(), "{:?}", r.embedded_keys);
+}

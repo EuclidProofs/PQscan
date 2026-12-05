@@ -29,12 +29,15 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
         }
         1 => {
             let Some(s) = Option::<k256::Scalar>::from(k256::Scalar::from_repr(scalar.into())) else { return 1 };
+            // Signature checks multiply scalars modulo the group order.
+            let s = s * s + s;
             let p = (k256::ProjectivePoint::GENERATOR * s).to_affine().to_encoded_point(false);
             out.copy_from_slice(&p.as_bytes()[1..65]);
             0
         }
         2 => {
             let Some(s) = Option::<p256::Scalar>::from(p256::Scalar::from_repr(scalar.into())) else { return 1 };
+            let s = s * s + s;
             let p = (p256::ProjectivePoint::GENERATOR * s).to_affine().to_encoded_point(false);
             out.copy_from_slice(&p.as_bytes()[1..65]);
             0

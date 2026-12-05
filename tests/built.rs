@@ -71,12 +71,24 @@ fn an_embedded_curve_library_is_recognised_by_its_constants() {
     for (format, flags) in FORMATS {
         let Some(r) = scan(format, flags, "pqscan_testdata_curves.so") else { continue };
         assert_eq!(r.rating, Rating::Review, "{format}");
-        // curve25519-dalek keeps field elements in 51-bit limbs.
-        let f = r
-            .findings
-            .iter()
-            .find(|f| f.signal == "curve-constant:Ed25519 curve constant d")
-            .unwrap_or_else(|| panic!("{format}: Ed25519 constant d not found"));
-        assert!(f.detail.contains("in 51-bit limbs"), "{format}: {}", f.detail);
+        let detail = |name: &str| -> &str {
+            let signal = format!("curve-constant:{name}");
+            let f = r.findings.iter().find(|f| f.signal == signal).unwrap_or_else(|| panic!("{format}: no {signal}"));
+            assert_eq!(f.reach, Some(Reach::Direct), "{format}: {signal}");
+            &f.detail
+        };
+        // curve25519-dalek: field elements in 51-bit limbs, scalars in 52-bit.
+        assert!(detail("Ed25519 curve constant d").contains("in 51-bit limbs"));
+        assert!(detail("Ed25519 group order").contains("in 52-bit limbs"));
+        // k256: field elements in 52-bit limbs, the order as 64-bit words.
+        assert!(detail("secp256k1 generator x").contains("in 52-bit limbs"));
+        let _ = detail("secp256k1 group order");
+        // p256 must be recognised too, by whichever of its constants survive.
+        assert!(
+            r.findings.iter().any(|f| f.signal.starts_with("curve-constant:P-256")),
+            "{format}: nothing identifies the P-256 library"
+        );
+        // Field elements stored word by word are not addresses.
+        assert!(r.embedded_keys.is_empty(), "{format}: {:?}", r.embedded_keys);
     }
 }

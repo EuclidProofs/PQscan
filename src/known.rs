@@ -159,6 +159,11 @@ pub const CURVE_CONSTS: &[CurveConst] = &[
     CurveConst { name: "secp256k1 generator x", hex_be: "79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798" },
     CurveConst { name: "P-256 group order", hex_be: "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551" },
     CurveConst { name: "P-256 generator x", hex_be: "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296" },
+    // The same point as most P-256 code keeps it: multiplied by 2^256 mod p.
+    CurveConst {
+        name: "P-256 generator x (Montgomery form)",
+        hex_be: "18905F76A53755C679FB732B7762251075BA95FC5FEDB60179E730D418A9143C",
+    },
     CurveConst { name: "Ed25519 group order", hex_be: "1000000000000000000000000000000014DEF9DEA2F79CD65812631A5CF5D3ED" },
     CurveConst { name: "Ed25519 curve constant d", hex_be: "52036CEE2B6FFE738CC740797779E89800700A4D4141D8AB75EB4DCA135978A3" },
     CurveConst { name: "BN254 base field modulus", hex_be: "30644E72E131A029B85045B68181585D97816A916871CA8D3C208C16D87CFD47" },
