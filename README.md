@@ -297,7 +297,8 @@ Read these before quoting a result.
   Those paths are checked against two programs written for the purpose and
   built with the official Solana toolchain in both formats (see
   `testdata/programs`). The loader v4 account layout is checked on
-  synthetic data only.
+  synthetic data only: on 5 December 2026 no account on mainnet was owned by
+  loader v4, so there was no program to check it against.
 - **A curve library is recognised by known constants.** curve25519-dalek, k256
   and p256 are recognised in compiled programs. A hand-written implementation,
   or a library that keeps its constants in another form, can go unseen.
