@@ -159,4 +159,4 @@ runs both on every push and can run the mainnet scan on demand
 
 ## Licence
 
-Not chosen yet.
+MIT. See [LICENSE](LICENSE).

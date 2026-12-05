@@ -6,6 +6,8 @@ description = "Post-quantum exposure scanner for Solana programs: reads a deploy
 keywords = ["solana", "post-quantum", "security", "sbpf", "scanner"]
 categories = ["command-line-utilities", "cryptography"]
 readme = "README.md"
+license = "MIT"
+repository = "https://github.com/EuclidProofs/PQscan"
 
 [[bin]]
 name = "pqscan"
