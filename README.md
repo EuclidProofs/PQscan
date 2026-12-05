@@ -146,7 +146,7 @@ the arguments were wrong.
 | `sol_alt_bn128_group_op`, `sol_alt_bn128_compression` | BN254 pairing proofs (Groth16 and similar) | exposed | forgeable proof |
 | `sol_curve_pairing_map` | BLS12-381 pairing (BLS signatures, pairing proofs) | exposed | forgeable proof |
 | Reference to the ZK ElGamal proof program | confidential balances and their proofs | review | broken privacy |
-| `sol_curve_group_op`, `_validate_point`, `_multiscalar_mul`, `_decompress` | curve25519 or BLS12-381 arithmetic | review | needs review |
+| `sol_curve_group_op`, `_validate_point`, `_multiscalar_mul`, `_decompress` | curve25519, BLS12-381 or secp256r1 arithmetic | review | needs review |
 | `sol_big_mod_exp` | possible RSA-style checks | review | needs review |
 | Curve parameters compiled into the binary | an embedded curve library | review | needs review |
 | Hardcoded wallet address (with `--resolve-keys`) | a fixed Ed25519 key | review | forgeable authority |
@@ -287,19 +287,20 @@ Read these before quoting a result.
 - **"No upgrade key" is not "can never change".** Core programs such as SPL
   Token have no upgrade authority but are still replaced through network
   upgrades.
-- **Not every path has met a real program.** Checked against deployed
+- **Not every path has met a deployed program.** Checked against deployed
   programs: the three signature precompiles (Ed25519, secp256k1, secp256r1),
   `sol_secp256k1_recover`, the BN254 syscalls, `sol_curve_group_op`, the ZK
   ElGamal proof program, BN254 constants, and both program formats in use
-  (SBPF v0 and v3). Checked only on synthetic programs, because no deployed
-  program scanned so far uses them: the BLS12-381 pairing syscall,
-  `sol_curve_validate_point`, `sol_curve_multiscalar_mul`,
-  `sol_curve_decompress`, `sol_big_mod_exp` and the loader v4 account layout.
-  These syscalls go through the same lookup as the ones that have real hits,
-  and their names are checked against the validator source.
-- **Limb-encoded curve constants** are found in a real compiled curve library
-  (the scanner reads its own executable in the tests), but no Solana program
-  scanned so far embeds one.
+  (SBPF v0 and v3). No deployed program scanned so far calls the BLS12-381
+  pairing syscall, `sol_curve_validate_point`, `sol_curve_multiscalar_mul`,
+  `sol_curve_decompress` or `sol_big_mod_exp`, or embeds a curve library.
+  Those paths are checked against two programs written for the purpose and
+  built with the official Solana toolchain in both formats (see
+  `testdata/programs`). The loader v4 account layout is checked on
+  synthetic data only.
+- **A curve library is recognised by known constants.** curve25519-dalek, k256
+  and p256 are recognised in compiled programs. A hand-written implementation,
+  or a library that keeps its constants in another form, can go unseen.
 - **SBPF v1 and v2** change instruction encodings and were not available to
   check against. A program built that way gets a note in the report saying
   signals may be missed.
@@ -315,11 +316,14 @@ cargo test
 cargo run --example addresses -- fixtures-real/phoenix_dex.so
 cargo run --example trace -- fixtures-real/pyth_solana_receiver.so sol_secp256k1_recover
 cargo run --release --example selfcheck -- fixtures-real/*.so
+./scripts/build-testdata.sh   # optional, needs the Solana CLI
 ```
 
 Tests on synthetic programs always run. Tests on real binaries are skipped
-until the fixtures are fetched. The workflow in `.github/workflows/pqscan.yml`
-runs both on every push and can run the mainnet scan on demand
+until the fixtures are fetched, and tests on the programs in
+`testdata/programs` until those are built. The workflow in `.github/workflows/pqscan.yml`
+runs all three on every push, installing the Solana toolchain to build the
+test programs, and can run the mainnet scan on demand
 (Actions → pqscan → Run workflow). A second workflow, `verify-release.yml`,
 installs the published release on Linux (x86_64, arm64), macOS (Apple silicon,
 Intel) and Windows the way a user would, scans the fixtures with it and

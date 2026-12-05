@@ -1,6 +1,6 @@
 # pqscan report
 
-Scanned with pqscan 0.3.2 (Euclid Research).
+Scanned with pqscan 0.3.3 (Euclid Research).
 
 What each program relies on that the network's post-quantum migration does not replace. This is static analysis of the deployed binary: a signal shows that the cryptography is present and whether the entrypoint can reach it, not what the program uses it for.
 
@@ -169,7 +169,7 @@ Embedded addresses that are valid keys:
 | Severity | What breaks | Reachable | Finding |
 |---|---|---|---|
 | review | broken privacy | yes | Reference to the ZK ElGamal proof program (built from immediates in code 11 times): confidential balances and their proofs rest on the discrete-log problem; encrypted data recorded today can be decrypted later. Reachable from the entrypoint, 3 calls deep. |
-| review | needs review | yes | `sol_curve_group_op`: curve25519 or BLS12-381 group operations (discrete-log cryptography) (3 call sites). Reachable from the entrypoint, 4 calls deep. |
+| review | needs review | yes | `sol_curve_group_op`: curve25519, BLS12-381 or secp256r1 group operations (discrete-log cryptography) (3 call sites). Reachable from the entrypoint, 4 calls deep. |
 | info | info | yes | Reference to the instructions sysvar (built from immediates in code 1 time): instruction introspection, the usual way to read a precompile's result. Reachable from the entrypoint, 5 calls deep. |
 | info | info | — | 2 addresses stored or compared in code, other than well-known programs: 1 on the Ed25519 curve (a private key can exist), 1 off it (derived, nobody can sign). Each may be another program, a mint or a signer key; `--resolve-keys` tells them apart. |
 

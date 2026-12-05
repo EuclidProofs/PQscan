@@ -111,13 +111,13 @@ pub const SYSCALLS: &[Syscall] = &[
         name: "sol_curve_validate_point",
         severity: Severity::Review,
         label: Label::Review,
-        meaning: "curve25519 or BLS12-381 point validation (discrete-log cryptography)",
+        meaning: "curve25519, BLS12-381 or secp256r1 point validation (discrete-log cryptography)",
     },
     Syscall {
         name: "sol_curve_group_op",
         severity: Severity::Review,
         label: Label::Review,
-        meaning: "curve25519 or BLS12-381 group operations (discrete-log cryptography)",
+        meaning: "curve25519, BLS12-381 or secp256r1 group operations (discrete-log cryptography)",
     },
     Syscall {
         name: "sol_curve_multiscalar_mul",

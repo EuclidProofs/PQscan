@@ -1,6 +1,6 @@
 [package]
 name = "pqscan"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "Post-quantum exposure scanner for Solana programs: reads a deployed program binary and reports which classical cryptography it relies on."
 keywords = ["solana", "post-quantum", "security", "sbpf", "scanner"]

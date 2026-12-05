@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.3
+
+Two test programs built with the official Solana toolchain now cover the
+paths no deployed program uses. Building them turned up two more bugs.
+
+- **Fixed: the P-256 library was not recognised.** A program that embedded
+  only the `p256` crate came back clean. Its generator is kept in Montgomery
+  form and its group order is folded into code; both are now found.
+- **Fixed: curve constants folded into code.** A compiler loads the
+  random-looking limbs of a constant and folds the rest into other
+  instructions, or negates them for a subtraction. Two distinctive limbs near
+  each other now identify the constant, in 51-, 52- or 64-bit form.
+- **Fixed: a field element listed as an embedded address.** Four consecutive
+  limbs of a curve point stored to memory look like an address being stored.
+- **`testdata/programs`**: `bls` calls every curve syscall (BLS12-381 pairing,
+  group operation, validation, decompression, multiscalar multiplication, and
+  modular exponentiation) through the SDK's definitions; `curves` links
+  curve25519-dalek, k256 and p256. CI builds both as SBPF v0 and v3 and scans
+  them. `scripts/build-testdata.sh` does the same locally.
+- Curve syscall descriptions mention secp256r1, which the validator's curve
+  syscalls also accept.
+
 ## 0.3.2
 
 Checked against more real programs, which turned up three bugs.
