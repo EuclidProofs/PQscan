@@ -2,3 +2,5 @@
 /fixtures-real
 /pqscan-out
 /out
+/fixtures-built
+/testdata/programs/target

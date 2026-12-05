@@ -24,6 +24,41 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # No deployed program uses the BLS12-381 syscalls or embeds a curve library,
+  # so two small programs in testdata/programs are built with the official
+  # Solana toolchain, in both program formats, and scanned.
+  built-programs:
+    runs-on: ubuntu-latest
+    env:
+      SOLANA_VERSION: v4.4.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/solana
+            ~/.cache/solana
+            testdata/programs/target
+          key: solana-${{ env.SOLANA_VERSION }}-${{ hashFiles('testdata/programs/Cargo.lock', 'testdata/programs/*/src/*.rs') }}
+          restore-keys: solana-${{ env.SOLANA_VERSION }}-
+      - name: Install the Solana toolchain
+        run: |
+          if [ ! -x "$HOME/.local/share/solana/install/active_release/bin/cargo-build-sbf" ]; then
+            sh -c "$(curl -sSfL https://release.anza.xyz/$SOLANA_VERSION/install)"
+          fi
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Build the test programs (SBPF v0 and v3)
+        run: ./scripts/build-testdata.sh
+      - name: Scan them
+        env:
+          PQSCAN_REQUIRE_BUILT: "1"
+        run: |
+          cargo test --test built -- --nocapture
+          cargo run --release --example selfcheck -- fixtures-built/*/*.so
+          cargo run --release -- fixtures-built/v0 fixtures-built/v3 || [ $? -eq 2 ]
+
   mainnet:
     if: github.event_name == 'workflow_dispatch' && inputs.mainnet
     needs: test
