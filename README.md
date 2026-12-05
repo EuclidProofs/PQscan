@@ -13,12 +13,67 @@ each needs its own upgrade path.
 that code can run, what would break, and whether anyone can still fix it. It
 needs no source code.
 
+## Start here
+
+**The problem in one paragraph.** Quantum computers will be able to forge
+today's signatures. Solana's plan fixes the signatures the network checks,
+like the one on your transaction. Some programs also check signatures of their
+own: a bridge checks that its guardians signed a message, an oracle checks
+that a price came from its publishers. The network upgrade does not reach
+those. Each such program stays forgeable until its own team fixes it, and
+`pqscan` tells you which programs those are.
+
+**Install it** (no Rust needed):
+
 ```
-$ pqscan wormhole_core_bridge_mainnet.so --fail-on exposed
-exposed        wormhole_core_bridge_mainnet       forgeable authority
-$ echo $?
-2
+curl -fsSL https://raw.githubusercontent.com/EuclidProofs/PQscan/main/install.sh | sh
 ```
+
+**Scan a program** by its address. This one is the Wormhole core bridge:
+
+```
+$ pqscan worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth
+exposed        worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth forgeable authority
+```
+
+And this one is the SPL Token program:
+
+```
+$ pqscan TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
+none detected  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA —
+```
+
+**Read the answer.** Every program gets one of three ratings:
+
+| Rating | Meaning |
+|---|---|
+| **exposed** | It checks signatures or proofs itself. It needs its own upgrade; the network's will not cover it. |
+| **review** | It uses related cryptography. A person should look at what for. |
+| **none detected** | It relies only on ordinary transaction signatures, which the network upgrade covers. |
+
+The words after the rating say what would break: forged signatures
+(`forgeable authority`), forged proofs (`forgeable proof`) or encrypted data
+becoming readable (`broken privacy`).
+
+**Get the full picture** with `--out report/`. The report adds, for each
+program: whether the flagged code can actually run and how far it sits from
+the program's entrypoint, who is able to fix it (nobody, a single key, or a
+multisig), and which exposed programs it depends on.
+
+**Who it is for.**
+
+- *A developer* runs it on their own program before shipping. Most get
+  `none detected` and move on.
+- *A team whose program is exposed by design* adds it to CI with `--baseline`,
+  so a change that adds new exposure fails the build.
+- *An auditor or researcher* runs it across a list of programs to see where
+  an ecosystem stands.
+
+**What it cannot tell you.** It shows that the cryptography is there and
+reachable, not what it protects or how much depends on it. `none detected` is
+not a guarantee. And a flagged program is not broken today: it is a program
+that will need work before quantum computers arrive. The full list is under
+[Limits](#limits).
 
 ## Install
 
