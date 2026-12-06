@@ -1,0 +1,7 @@
+name = "euclid-migration-guard"
+version = "0.1.0"
+defaultTargets = ["MigrationGuard"]
+leanOptions = { warningAsError = true }
+
+[[lean_lib]]
+name = "MigrationGuard"

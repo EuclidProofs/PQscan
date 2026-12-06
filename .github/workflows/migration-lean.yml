@@ -1,0 +1,43 @@
+name: Migration Guard Lean proofs
+
+on:
+  push:
+    paths:
+      - "tools/migration-guard/lean/**"
+      - ".github/workflows/migration-lean.yml"
+  pull_request:
+    paths:
+      - "tools/migration-guard/lean/**"
+      - ".github/workflows/migration-lean.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Lean toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat tools/migration-guard/lean/lean-toolchain)" = "leanprover/lean4:v4.36.0"
+          dir="$(mktemp -d "$RUNNER_TEMP/lean4.XXXXXX")"
+          archive="$dir/lean.tar.zst"
+          curl --fail --silent --show-error --location --retry 2 --max-time 300 \
+            https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst \
+            --output "$archive"
+          printf '%s  %s\n' '2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb' "$archive" | sha256sum --check
+          tar --zstd -xf "$archive" -C "$dir"
+          printf '%s\n' "$dir/lean-4.36.0-linux/bin" >> "$GITHUB_PATH"
+
+      - name: Check model, examples, and theorem dependencies
+        shell: bash
+        run: bash tools/migration-guard/lean/check.sh

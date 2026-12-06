@@ -121,8 +121,10 @@ python3 -m unittest discover -s tests -v
 ```
 
 The scaffold does not authenticate evidence, verify live state, run migrations,
-or deploy anything. **Lean 4 proofs of migration rules are roadmap work**, not a
-feature of this scaffold.
+or deploy anything. The separate [Lean 4 model](tools/migration-guard/lean/README.md)
+checks legacy-key retirement, replacement permissions, and recovery
+authorization in an offline specification. It does not prove that a deployed
+program implements that specification.
 
 ## What it reports
 
