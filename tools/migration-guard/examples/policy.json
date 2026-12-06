@@ -1,0 +1,6 @@
+{
+  "program_id": "DEMO_PROGRAM",
+  "approved_candidate_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "expected_upgrade_authority": "DEMO_RELEASE_AUTHORITY",
+  "approved_new_signals": []
+}

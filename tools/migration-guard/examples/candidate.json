@@ -1,0 +1,6 @@
+{
+  "program_id": "DEMO_PROGRAM",
+  "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "upgrade_authority": "DEMO_RELEASE_AUTHORITY",
+  "signals": ["manual-review"]
+}

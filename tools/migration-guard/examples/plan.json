@@ -1,0 +1,13 @@
+{
+  "candidate": {
+    "program": "DEMO_PROGRAM",
+    "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "limits": {"compute_units": 200000, "transaction_bytes": 1000},
+  "test_cases": [
+    {"case_id": "new-demo", "scenario": "new_path", "expected_outcome": "allowed"},
+    {"case_id": "old-demo", "scenario": "legacy_after_cutover", "expected_outcome": "denied"},
+    {"case_id": "recover-demo", "scenario": "recovery", "expected_outcome": "available"},
+    {"case_id": "size-demo", "scenario": "resource_limits", "expected_outcome": "within_limits"}
+  ]
+}

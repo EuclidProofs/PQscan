@@ -1,0 +1,27 @@
+{
+  "meta": "Synthetic example modeled on the PQscan v0.3.3 report; not a scanner result",
+  "programs": [
+    {
+      "name": "Demo program",
+      "program_id": "DEMO_PROGRAM",
+      "rating": "review",
+      "findings": [
+        {
+          "signal": "manual-review",
+          "severity": "review",
+          "label": "needs review",
+          "detail": "Fictional static signal, not a vulnerability finding",
+          "count": 1,
+          "reach": null,
+          "depth": null
+        }
+      ],
+      "embedded_keys": [],
+      "references": [],
+      "depends_on_exposed": [],
+      "upgradeable": true,
+      "upgrade_authority": "DEMO_RELEASE_AUTHORITY",
+      "notes": ["Do not use these examples for a real deployment decision"]
+    }
+  ]
+}
