@@ -1,79 +1,41 @@
 # pqscan
 
-**Post-quantum exposure scanner for Solana programs.** By Euclid Research.
+**Find post-quantum cryptographic exposure in Solana programs.** By Euclid Research.
 
-Solana's post-quantum migration replaces the signatures the *network* checks:
-transaction signatures and validator votes. It does not touch cryptography that
-a program checks *itself*. A bridge that verifies guardian signatures, an oracle
-that verifies publisher signatures, a passkey wallet, or an on-chain proof
-verifier keeps relying on elliptic curves after the network has moved on, and
-each needs its own upgrade path.
+A network upgrade can protect transaction signatures and validator votes
+without replacing the cryptography applications verify for themselves.
+Bridges, oracles, passkey wallets, and on-chain proof verifiers can have
+their own migration work. See the [Solana Foundation roadmap](https://solana.com/news/solana-is-going-post-quantum)
+for the network-level plan.
 
-`pqscan` reads a deployed program binary and reports what it relies on, whether
-that code can run, what would break, and whether anyone can still fix it. It
-needs no source code.
+`pqscan` inspects Solana program binaries for recognized cryptographic
+signals. It works on a local `.so` or fetches a deployed program by ID.
+No source code is required. Results help you decide what to review; they
+are not a security certification or proof that a program is exploitable.
 
-## Start here
+## Quickstart
 
-**The problem in one paragraph.** Quantum computers will be able to forge
-today's signatures. Solana's plan fixes the signatures the network checks,
-like the one on your transaction. Some programs also check signatures of their
-own: a bridge checks that its guardians signed a message, an oracle checks
-that a price came from its publishers. The network upgrade does not reach
-those. Each such program stays forgeable until its own team fixes it, and
-`pqscan` tells you which programs those are.
+Install a binary from [GitHub Releases](https://github.com/EuclidProofs/PQscan/releases)
+or see [Install](#install) for the other options. Start with a local build:
 
-**Install it** (no Rust needed):
-
-```
-curl -fsSL https://raw.githubusercontent.com/EuclidProofs/PQscan/main/install.sh | sh
+```sh
+pqscan target/deploy/my_program.so --out report/
 ```
 
-**Scan a program** by its address. This one is the Wormhole core bridge:
+Open `report/report.md` for the findings and reachability details.
+Use `report/results.json` for automation or `report/results.csv` for a spreadsheet.
+The [fixture report](examples/fixtures-report.md) shows example output.
 
-```
-$ pqscan worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth
-exposed        worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth forgeable authority
-```
-
-And this one is the SPL Token program:
-
-```
-$ pqscan TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA
-none detected  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA —
-```
-
-**Read the answer.** Every program gets one of three ratings:
-
-| Rating | Meaning |
+| Result | How to read it |
 |---|---|
-| **exposed** | It checks signatures or proofs itself. It needs its own upgrade; the network's will not cover it. |
-| **review** | It uses related cryptography. A person should look at what for. |
-| **none detected** | It relies only on ordinary transaction signatures, which the network upgrade covers. |
+| **exposed** | A recognized signature or proof signal was found. Confirm what it protects and whether it is used. |
+| **review** | A cryptographic signal needs interpretation before assigning impact. |
+| **none detected** | No recognized exposure or review signals were found in this scan. This does not establish that the program is quantum-safe. |
+| **error** | The program could not be scanned. Treat the result as unknown, not clean. |
 
-The words after the rating say what would break: forged signatures
-(`forgeable authority`), forged proofs (`forgeable proof`) or encrypted data
-becoming readable (`broken privacy`).
-
-**Get the full picture** with `--out report/`. The report adds, for each
-program: whether the flagged code can actually run and how far it sits from
-the program's entrypoint, who is able to fix it (nobody, a single key, or a
-multisig), and which exposed programs it depends on.
-
-**Who it is for.**
-
-- *A developer* runs it on their own program before shipping. Most get
-  `none detected` and move on.
-- *A team whose program is exposed by design* adds it to CI with `--baseline`,
-  so a change that adds new exposure fails the build.
-- *An auditor or researcher* runs it across a list of programs to see where
-  an ecosystem stands.
-
-**What it cannot tell you.** It shows that the cryptography is there and
-reachable, not what it protects or how much depends on it. `none detected` is
-not a guarantee. And a flagged program is not broken today: it is a program
-that will need work before quantum computers arrive. The full list is under
-[Limits](#limits).
+The report includes inferred call paths, references to other scanned programs,
+and, when available, upgrade-control metadata. A reference does not prove a
+dependency, and an inferred call path does not prove the check runs in production.
 
 ## Install
 
@@ -127,13 +89,40 @@ pqscan target/deploy/ --out pq/            # once, commit pq/results.json
 pqscan target/deploy/ --baseline pq/results.json
 ```
 
-A bridge is exposed by design, so `--fail-on` would fail its build forever.
-`--baseline` is for that case: it fails only on a signal the earlier scan did
-not have.
+For a program with expected findings, use `--baseline` to flag new signals
+against a reviewed report. It does not check every behavioral change or verify
+that a reviewed binary is what was deployed. Treat exit status `1` and `2` as
+non-passing in CI.
 
 Exit status: `0` scan finished, `2` a program is at or above `--fail-on` or
 has something new against `--baseline`, `1` a program could not be scanned or
 the arguments were wrong.
+
+## Migration Guard (offline scaffold)
+
+[Migration Guard](tools/migration-guard/README.md) is a separate Python 3.10+
+companion in the source checkout. It is not part of the `pqscan` binary.
+
+- **Inventory** turns existing PQscan JSON into a review queue without turning
+  scanner observations into confirmed dependencies.
+- **Release gate** compares supplied program, binary hash, upgrade authority,
+  and signal data against a release policy.
+- **Migration rehearsal checks** evaluate supplied evidence for the new signing
+  path, legacy-key retirement, recovery, and compute and transaction-size limits.
+
+Try all three from the repository root with the included synthetic examples:
+
+```sh
+cd tools/migration-guard
+python3 guard.py inventory examples/pqscan.json
+python3 guard.py gate examples/baseline.json examples/candidate.json examples/policy.json
+python3 guard.py rehearse examples/plan.json examples/observations.json
+python3 -m unittest discover -s tests -v
+```
+
+The scaffold does not authenticate evidence, verify live state, run migrations,
+or deploy anything. **Lean 4 proofs of migration rules are roadmap work**, not a
+feature of this scaffold.
 
 ## What it reports
 
@@ -157,12 +146,13 @@ The syscall and precompile lists were checked against the validator source
 exactly three precompiles and no post-quantum signature syscall, so there is
 no "already migrated" signal to detect yet.
 
-The three "what breaks" labels:
+The impact labels describe what could happen **if the underlying cryptography
+were broken** and the signal is used in the way indicated. They are not claims
+that a deployed program can be attacked today.
 
-- **Forgeable authority.** Signatures the program checks itself can be forged.
-- **Forgeable proof.** Proofs the program verifies can be forged.
-- **Broken privacy.** Data encrypted under the curve can be decrypted. This one
-  is live today: ciphertext recorded now can be decrypted later.
+- **Forgeable authority:** signatures used to authorize program actions could be forged.
+- **Forgeable proof:** an affected proof system could accept forged proofs.
+- **Broken privacy:** ciphertext collected today could become readable later.
 
 ### Reachability
 
@@ -170,9 +160,10 @@ For each signal, whether the code behind it can run:
 
 - **yes**: a chain of direct calls leads from the entrypoint to it. The report
   gives the length of the shortest chain.
-- **indirect only**: it sits in a function the entrypoint reaches only through
-  a function pointer or trait object.
-- **no path found**: neither. This may be unused code.
+- **indirect only**: the function is identified through pointer or similar
+  indirect-call evidence, with no direct path found.
+- **no path found**: the scanner did not identify a path. This is not proof
+  that the code is unused.
 
 Reachability never changes a rating. `cargo run --example trace -- program.so
 sol_secp256k1_recover` prints the chain of functions to a call site and the
@@ -181,19 +172,20 @@ is what a signal is for.
 
 ### Inherited exposure
 
-When several programs are scanned together, each report lists the exposed
-programs whose address its binary contains. A token bridge with no
-cryptography of its own that calls into a core bridge is the typical case. The
-address is found whether it is stored as bytes, assembled in code, or kept as
-base58 text.
+When several programs are scanned together, the report lists references to
+other programs flagged as exposed. The address can be stored as bytes,
+assembled in code, or kept as base58 text. Confirm whether the program
+actually relies on the referenced verification step before treating the finding
+as inherited exposure.
 
 ### Control
 
 For programs fetched by id: whether the program has no upgrade key, is
-upgradeable by a single key, or is upgradeable by a derived address (a
-multisig vault or governance). An exposed program with no upgrade key cannot be
-fixed by its team; a fix means a new deployment that users move to, or, for
-programs maintained by the core developers, a network upgrade.
+upgradeable by a single key, or reports a program-controlled authority.
+A program-controlled address does not by itself establish the multisig policy
+or governance rules. When there is no upgrade key, an ordinary application
+team cannot upgrade the program in place and may need a replacement deployment.
+Core programs may instead change through network upgrades.
 
 ### Embedded addresses
 
@@ -264,9 +256,10 @@ and the fixtures:
 
 Read these before quoting a result.
 
-- **Presence and reachability, not purpose.** A signal shows the cryptography
-  is in the binary and that the entrypoint can reach it. It does not show what
-  the program uses it for or how much value depends on it.
+- **Static signals do not establish purpose.** A detected pattern indicates
+  cryptography may be present. The separate reachability analysis estimates
+  whether it is accessible from the entrypoint. Neither establishes what it
+  protects or how much value depends on it.
 - **Reachability is evidence, not proof.** Function boundaries are inferred
   from call targets, and any function whose address is taken counts as
   reachable through an indirect call. Since linkers drop unreferenced
